@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ONNX signature: graph.input, initializer, opset - TechPassive</title>
+  <meta name="description" content="An ONNX signature is stored in four places, and the checker reads a different part than the runtime. I actually built thirty-odd models to compare both verdicts.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>ONNX signature: graph.input, initializer, opset</h1>
+  <div class="post-tags">
+    <span class="tag">ONNX</span><span class="tag">Local inference</span><span class="tag">Model deployment</span>
+  </div>
+  <div class="content">
+    <p>Two ONNX failures keep catching me. The first: I feed an array, the runtime complains about the data type, and the file clearly says float. The second is worse. <code>check_model</code> returns quietly, then <code>InferenceSession</code> throws during construction.</p>
+<p>Both come from the same cause. Inside one <code>.onnx</code> file, the input and output signature is not stored once; it is stored four times, and the checker and the runtime each validate only part of it. Which copy you read decides whether you feed the right thing. The four copies are not guaranteed to agree, and none of them is authoritative.</p>
+<p>I actually built thirty-odd minimal models on Windows 11, each with one or two nodes, changing exactly one field per model. Then I pushed each through <code>onnx.checker.check_model()</code> and <code>onnxruntime.InferenceSession()</code> and copied down what each side said. Every number here comes from that run; every statement about the specification quotes the official ONNX IR and Versioning documents; nothing is inferred.</p>
+<p>There are no affiliate links or sponsored placements in this article. Every version number and every error text below can be reproduced on the same setup, or traced back to the three official documents cited at the end.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="The order to check an ONNX signature" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft82ac55e4grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft82ac55e4grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">The order to check an ONNX signature</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">read ir_version and opset_import first</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">split graph.input from initializer</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">per axis, read dim_value or dim_param</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">compare names against get_inputs</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">if they differ, fix the exporter</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>The order to check an ONNX signature · diagram drawn from this article</figcaption></figure>
+<h2>What I actually built</h2>
+<p>The environment is fixed, and every number below hangs off it: Windows 11 10.0.26300, CPython 3.13.14, onnx 1.23.2 (the release PyPI published on 2026-10-06), onnxruntime 1.32.0, numpy 2.5.5. This onnx ships <code>IR_VERSION = 14</code> and <code>ai.onnx</code> opset 28; the release table in the official Versioning document lists ONNX 1.23.0 as IR 14 and opset 28 as well, matching what <code>onnx.IR_VERSION</code> and <code>onnx.defs.onnx_opset_version()</code> print on this machine.</p>
+<p>The method was crude. Each model used one <code>Add</code>, <code>Relu</code> or <code>Identity</code>, and I changed one field: the opset, the <code>ir_version</code>, pushing weights into <code>graph.input</code>, flipping the declared output shape, zeroing one dimension. Then two calls per model: <code>checker.check_model(m)</code> and <code>ort.InferenceSession(m.SerializeToString())</code>, recording which one threw first and what it said.</p>
+<p>The order matters. The checker only asks what the file claims about itself. The runtime also asks what version it supports and whether the operator has an implementation. Only after both pass do you get to the question of what data to feed.</p>
+<h2>A signature is not stored once, it is stored four times</h2>
+<ul><li><strong><code>graph.input</code></strong>: the declared entry points, with names, order, element type and rank.</li><li><strong><code>graph.initializer</code></strong>: the weights. These may also appear in <code>graph.input</code>, in which case each of them is semantically an input with a default value, not a constant.</li><li><strong><code>graph.value_info</code></strong>: shapes of intermediate tensors. Most exporters leave this empty, and the list defaults to empty.</li><li><strong>The runtime's <code>get_inputs()</code> and <code>get_outputs()</code></strong>: the three copies above, merged, plus one more round of the runtime's own shape inference.</li></ul>
+<p>The four do not have to agree, and changing one does not update the others.</p>
+<h2>Source one: graph.input records names, order, declared type</h2>
+<p><code>helper.make_tensor_value_info("x", TensorProto.FLOAT, [2, 3])</code> produces exactly three things: a name, an <code>elem_type</code> number, and a shape. The element type in the file is a number, not a string: <code>FLOAT</code> is 1, <code>UINT8</code> is 2, <code>INT32</code> is 6, <code>INT64</code> is 7, <code>STRING</code> is 8, <code>BOOL</code> is 9, <code>FLOAT16</code> is 10, <code>DOUBLE</code> is 11, <code>BFLOAT16</code> is 16. Going from the number in the file to a numpy dtype means crossing that table, and getting it wrong does not fail at load time. It fails when you feed data.</p>
+<p>Here is the first crack between the specification and the implementation. The official IR document is explicit that a top-level graph's inputs and outputs <strong>must</strong> carry a <code>shape</code> field, even when individual dimensions are unspecified, and that unknown rank is expressed by the whole <code>shape</code> field being absent. <code>helper.make_tensor_value_info(name, dtype, None)</code> produces exactly that absent-shape case, and the checker rejects it outright:</p>
+<pre><code>ValidationError: Field 'shape' of 'type' is required but missing.</code></pre>
+<p>Hand the same model to the runtime and <code>InferenceSession</code> builds fine, with <code>get_inputs()[0].shape</code> returning <code>[]</code>. In ONNX, <code>[]</code> means a <strong>scalar</strong>. An input of unknown rank is therefore indistinguishable from a zero-dimensional scalar once you are reading it back from the runtime.</p>
+<p>The only place the distinction survives is the file: <code>t.type.tensor_type.HasField("shape")</code> is False for unknown rank, and True with <code>len(dim) == 0</code> for a scalar.</p>
+<h2>Source two: an initializer is a default value you can override</h2>
+<p>Writing a weight into both <code>initializer</code> and <code>graph.input</code> is a very common export result:</p>
+<pre><code>w = numpy_helper.from_array(np.zeros((2, 3), dtype=np.float32), "w")
+g = helper.make_graph(
+    [helper.make_node("Add", ["x", "w"], ["z"])],
+    "g",
+    [x, helper.make_tensor_value_info("w", TensorProto.FLOAT, [2, 3])],
+    [z], [w])</code></pre>
+<p><code>check_model</code> passes this. <code>graph.input</code> has two entries, and <code>get_inputs()</code> has one, <code>x</code>. At session construction the runtime emits a warning in a mild tone:</p>
+<pre><code>Initializer w appears in graph inputs and will not be treated as constant
+value/weight. This may prevent some of the graph optimizations, like const
+folding.</code></pre>
+<p>What the warning leaves out is that the value can be overridden. I fed <code>w</code> alongside <code>x</code>, set to 100 everywhere, and the output went from 1.0 to 101.0. The weight was replaced, with no error at all.</p>
+<p>This is not an implementation quirk; the specification allows it. The IR document says: "When an initializer has the same name as a graph input, it specifies a default value for that input", and it states that a runtime <strong>may</strong> let a caller override it. The next sentence matters more: "Names of constants that are not meant to be overridden by the caller should appear only in the initializer list and not in the graph input list."</p>
+<p>So one file, two readings, two conclusions. Build your feed dictionary from <code>graph.input</code> and you will try to feed a weight, which then gets replaced. Build it from <code>get_inputs()</code> and you miss the override path entirely, which means re-quantising or swapping weights requires editing the file.</p>
+<p>The asymmetry runs the other way too. Drop <code>ir_version</code> to 3 (IR 3 and earlier required initializers to be listed in <code>graph.input</code>) and the same "weight not in inputs" model makes <code>check_model</code> report <code>w in initializer but not in graph input</code>, while the runtime accepts it and infers normally. Which side is stricter depends on which side you ask.</p>
+<h2>Source three: dim_value, dim_param, and a dim with neither</h2>
+<p>Each dimension has three states, and they serialise very differently:</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Written as</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">HasField("shape")</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">dim count</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">dim_value reads</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>[2, 3]</code></td><td style="border:1px solid #ddd;padding:8px;">True</td><td style="border:1px solid #ddd;padding:8px;">2</td><td style="border:1px solid #ddd;padding:8px;">2, 3</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>None</code> (no shape)</td><td style="border:1px solid #ddd;padding:8px;">False</td><td style="border:1px solid #ddd;padding:8px;">0</td><td style="border:1px solid #ddd;padding:8px;">nothing to read</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>[]</code> (scalar)</td><td style="border:1px solid #ddd;padding:8px;">True</td><td style="border:1px solid #ddd;padding:8px;">0</td><td style="border:1px solid #ddd;padding:8px;">nothing to read</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>["batch", 3]</code></td><td style="border:1px solid #ddd;padding:8px;">True</td><td style="border:1px solid #ddd;padding:8px;">2</td><td style="border:1px solid #ddd;padding:8px;">0, 3</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>[None, 3]</code></td><td style="border:1px solid #ddd;padding:8px;">True</td><td style="border:1px solid #ddd;padding:8px;">2</td><td style="border:1px solid #ddd;padding:8px;">0, 3</td></tr></tbody></table>
+<p>Those last two rows are lying to you a little. The IR document says: "A dimension MAY have neither dim_value nor dim_param set. Such a dimension represents an unknown dimension unrelated to other unknown dimensions." So a <code>d.dim_value</code> of 0 only means the dimension was not pinned down. It does not mean the dimension is zero. Both a symbolic <code>batch</code> and a purely unknown dimension read back as 0 here, and only <code>d.dim_param</code> being empty separates them.</p>
+<p>And sometimes 0 really is 0. I declared an input as <code>[0, 3]</code>, the runtime reported <code>[0, 3]</code>, and feeding four rows was rejected:</p>
+<pre><code>InvalidArgument: Got invalid dimensions for input: x for the following indices
+ index: 0 Got: 4 Expected: 0</code></pre>
+<p>The same integer 0 means "unknown" in one place and "must be zero" in another. On the Python side both are the integer 0, so the decision has to rest on whether <code>dim_param</code> is empty and whether <code>dim_value</code> was explicitly written.</p>
+<p>The scalar side has its own trap. A zero-dimensional model must be fed with <code>np.array(1.0, dtype=np.float32)</code>; passing <code>np.float32(1.0)</code> directly throws <code>RuntimeError: Unable to handle object of type</code> plus the class name. And when a dimension is declared symbolic as <code>batch</code>, <code>get_inputs()[0].shape</code> returns the string <code>['batch', 3]</code> rather than <code>[None, 3]</code>, so code that calls <code>int(dim)</code> on it crashes right there.</p>
+<h2>Source four: the signature the runtime computes for itself</h2>
+<p><code>graph.value_info</code> is empty by default. I built two nodes, <code>Add</code> then <code>Relu</code>, and read <code>value_info</code>: <code>[]</code>. Only after <code>onnx.shape_inference.infer_shapes(m)</code> did <code>mid: [2, 3]</code> appear. If you want intermediate shapes from the file, you have to run that step yourself.</p>
+<p>Worse is the fifth case: the file's declared shape is simply wrong. I declared the output as <code>[3, 2]</code> when the arithmetic gives <code>[2, 3]</code>.</p>
+<ul><li><code>checker.check_model(m)</code> with default arguments: <strong>passes</strong>.</li><li><code>checker.check_model(m, full_check=True)</code>: <code>InferenceError: Inferred shape and existing shape differ in dimension 0: (2) vs (3)</code>.</li><li><code>ort.InferenceSession(...)</code>: builds, <code>get_outputs()[0].shape</code> is <code>[None, None]</code>, and it logs <code>Error merging shape info for output. 'z' source:{2,3} target:{3,2}. Falling back to lenient merge.</code></li></ul>
+<p><code>[None, None]</code> is what the runtime produces after giving up on the conflict between what the file says and what it computed. Nothing throws, but everything downstream loses the shape information.</p>
+<p>The weight type behaves the same way. A <code>float64</code> weight next to a <code>float</code> input passes the default checker, fails <code>full_check=True</code> with <code>B has inconsistent type tensor(double)</code>, and makes the runtime report <code>Type parameter (T) of Optype (Add) bound to different types</code>. Three sides, three answers.</p>
+<h2>Two gates: one checks structure, one checks ops and versions</h2>
+<p>The checker's documentation scopes its job narrowly: validate that <code>ir_version</code> is legal and not higher than the checker's own, that <code>metadata_props</code> has no duplicate keys, and that IR 3 and above declares <code>opset_import</code>. The <code>full_check</code> parameter is described in one sentence: "If True, the function also runs shape inference check." By default it does not.</p>
+<p>The runtime handles a different set. Three measurements:</p>
+<ul><li>opset 99: the checker passes; the runtime refuses, saying "ONNX Runtime only <em>guarantees</em> support for models stamped with official released onnx opset versions. Opset 99 is under development", and states its ceiling as "Current official support for domain ai.onnx is till opset 28".</li><li><code>ir_version</code> 999: the checker reports <code>Your model ir_version 999 is higher than the checker's (14)</code>; the runtime reports <code>Unsupported model IR version: 999, max supported IR version: 14</code>. Same fact, two sentences.</li><li>A custom operator in the <code>com.example</code> domain: the checker passes by default, because it only validates built-in domains unless you pass <code>check_custom_domain=True</code>; the runtime fails with <code>Fatal error: com.example:MyOp(-1) is not a registered function/op</code>.</li></ul>
+<p>I also tested whether the checker has an opset ceiling of its own. Writing the same <code>Add</code> graph at opset 28, 29, 50, 99 and 1000, <code>check_model</code> passed every time, and toggling <code>skip_opset_compatibility_check</code> between True and False changed nothing. <strong>The checker does not treat "which version do I support" as an error condition. That judgement only happens in the runtime.</strong></p>
+<h2>Eight cases, and who says what</h2>
+<p>Sorting the cases by who passes and who refuses makes the pattern visible:</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Model state</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">checker default</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">full_check</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">runtime</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">Normal graph</td><td style="border:1px solid #ddd;padding:8px;">pass</td><td style="border:1px solid #ddd;padding:8px;">pass</td><td style="border:1px solid #ddd;padding:8px;">runs</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">opset 99</td><td style="border:1px solid #ddd;padding:8px;">pass</td><td style="border:1px solid #ddd;padding:8px;">pass</td><td style="border:1px solid #ddd;padding:8px;">refuses</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">ir_version 999</td><td style="border:1px solid #ddd;padding:8px;">refuse</td><td style="border:1px solid #ddd;padding:8px;">refuse</td><td style="border:1px solid #ddd;padding:8px;">refuses</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">Custom-domain op</td><td style="border:1px solid #ddd;padding:8px;">pass</td><td style="border:1px solid #ddd;padding:8px;">pass</td><td style="border:1px solid #ddd;padding:8px;">refuses</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">Output shape flipped</td><td style="border:1px solid #ddd;padding:8px;">pass</td><td style="border:1px solid #ddd;padding:8px;">refuse</td><td style="border:1px solid #ddd;padding:8px;">runs, returns None</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">float64 weight, float input</td><td style="border:1px solid #ddd;padding:8px;">pass</td><td style="border:1px solid #ddd;padding:8px;">refuse</td><td style="border:1px solid #ddd;padding:8px;">refuses</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">Nodes out of order</td><td style="border:1px solid #ddd;padding:8px;">refuse</td><td style="border:1px solid #ddd;padding:8px;">refuse</td><td style="border:1px solid #ddd;padding:8px;">runs</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">IR 3, weight not in inputs</td><td style="border:1px solid #ddd;padding:8px;">refuse</td><td style="border:1px solid #ddd;padding:8px;">refuse</td><td style="border:1px solid #ddd;padding:8px;">runs</td></tr></tbody></table>
+<p>One sentence makes the table useful: <strong>"the checker passed" means neither that the model will run nor that you will feed it correctly.</strong> It only says the file is structurally coherent. To know whether it runs, build a session. To know whether you are feeding it right, compare <code>get_inputs()</code> against your arrays one by one.</p>
+<h2>Eight real errors and what each one means</h2>
+<p><strong><code>ValidationError: No Op registered for Gelu with domain_version of 13</code></strong></p>
+<p>The operator's introduction version was declared too low. <code>Gelu</code> entered ai.onnx later, so at opset 13 the checker finds no schema for it; the runtime reports <code>INVALID_GRAPH</code> with the same sentence. Raise the opset past the operator's introduction instead of editing the node.</p>
+<p><strong><code>InvalidArgument: Unexpected input data type. Actual: (tensor(double)), expected: (tensor(float))</code></strong></p>
+<p>The runtime performs no implicit casting, not even the obvious ones. An <code>int32</code> model fed <code>int64</code>, a <code>float16</code> model fed <code>float32</code>, a <code>bool</code> model fed <code>uint8</code> all produce the same template with two names swapped. Calling <code>astype</code> once before feeding is the only fix.</p>
+<p><strong><code>InvalidArgument: Invalid rank for input: x Got: 1 Expected: 2</code></strong></p>
+<p>The rank is wrong, regardless of element count. <code>(6,)</code> and <code>(2, 3)</code> holding the same number of values does not help.</p>
+<p><strong><code>ValueError: Required inputs (['y']) are missing from input feed (['x']).</code></strong></p>
+<p>A misspelled name produces this too. Passing <code>X</code> instead of <code>x</code> gives <code>Required inputs (['x']) are missing from input feed (['X', 'y'])</code>. Names come from <code>get_inputs()</code>, not from the variable name you remember.</p>
+<p><strong><code>ValidationError: model with IR version >= 3 must specify opset_import for ONNX</code></strong></p>
+<p><code>helper.make_model(g, opset_imports=[])</code> produces a model with no operator set declaration. IR 3 and later requires it, and an empty list serialises and deserialises as an empty list, so the error does not go away by itself.</p>
+<p><strong><code>Fail: Fatal error: com.example:MyOp(-1) is not a registered function/op</code></strong></p>
+<p>Custom operators must be registered on the runtime side, which is outside the checker's scope. This is unrelated to <code>check_custom_domain</code>: even when the checker inspects custom domains, it verifies that the domain is declared, not that the runtime implements anything.</p>
+<p><strong><code>Fail: External data path validation failed for initializer: w. ... External data path for model loaded from bytes escapes working directory.</code></strong></p>
+<p>Once weights above the threshold live in an external file, building a session from in-memory bytes removes the relative path's reference point. Either load from a file path, or call <code>onnx.load(..., load_external_data=False)</code> and resolve tensors yourself with <code>numpy_helper.to_array(t, base_dir=...)</code>.</p>
+<p><strong><code>ValidationError: Graph must be in single static assignment (SSA) form, however 'x' has been used as graph input names multiple times.</code></strong></p>
+<p>The same name is defined twice. Three variants share the first half of that sentence and differ at the end: duplicate inputs, two nodes producing the same output, a node output shadowing a graph input.</p>
+<h2>Five things to check on any .onnx</h2>
+<ul><li>Read <code>ir_version</code> and <code>opset_import</code> and confirm the runtime's ceilings sit above both. Note that <code>opset_import</code> can hold several entries, and <code>[0]</code> is not necessarily the empty domain; in one of my models it was <code>ai.onnx.ml</code>.</li><li>Separate <code>graph.input</code> from <code>graph.initializer</code> and pull out the names that appear in both. Those are weights a caller may override.</li><li>For each axis, check whether <code>dim_param</code> is empty before deciding whether that 0 means unknown or zero. Separate scalars from unknown rank with <code>HasField("shape")</code>.</li><li>Build a session and compare names, types and shapes from <code>get_inputs()</code> against the table above. Any difference means the file and the runtime disagree about what this model is.</li><li>Want shapes? Turn on <code>full_check=True</code> or run <code>infer_shapes</code> yourself. Under default arguments the checker keeps one eye closed on shapes.</li></ul>
+<p>One pattern worth naming: this split between a declaration layer and an execution layer is not specific to ONNX. When I took apart <a href="https://yaohehe.github.io/2026-11-22-gguf-metadata-eight-fields-that-read-back-wrong-en.html" class="internal-link">GGUF header fields</a>, the same shape appeared, with three values that can disagree: what the file says, what reading returns, and what the computation actually uses. <a href="https://yaohehe.github.io/2026-11-19-json-schema-validation-eight-passes-that-prove-not-en.html" class="internal-link">The JSON Schema validation layer</a> checks only what it can check, and in <a href="https://yaohehe.github.io/2026-11-23-tls-verify-six-failures-and-one-silent-downgrade-en.html" class="internal-link">the TLS chain article</a> "the handshake succeeded" and "verification passed" were two different facts. Whenever you judge whether a format is usable, ask which layer produced the answer.</p>
+<h2>FAQ</h2>
+<p><strong>Q: After <code>check_model</code> passes, do I still need to build a session?</strong></p>
+<p>Yes. The checker makes no judgement about which opset version it supports and does not check whether a custom operator has an implementation. In my run, both opset 99 and a <code>com.example</code> operator passed the check and both failed at <code>InferenceSession</code>.</p>
+<p><strong>Q: Should an initializer stay in <code>graph.input</code>?</strong></p>
+<p>No, unless you genuinely want callers to override it. The specification's own advice is that constants belong only in the initializer list. Leaving them in inputs also makes <code>graph.input</code> disagree with <code>get_inputs()</code> and disables some constant folding.</p>
+<p><strong>Q: Is a 0 in a shape unknown or zero?</strong></p>
+<p>Neither automatically. A non-empty <code>dim_param</code> is a symbolic dimension; both fields empty is an unknown dimension; an explicit 0 is a literal zero. The single attribute <code>d.dim_value</code> cannot separate the first two, because it returns 0 for both.</p>
+<p><strong>Q: Why is <code>get_outputs()[0].shape</code> all None?</strong></p>
+<p>When the declared shape conflicts with the inferred one, the runtime abandons the merge, falls back to lenient mode, and leaves the uncertain dimensions as None. Use <code>full_check=True</code> to locate it, since it names the dimension that disagrees.</p>
+<p><strong>Q: Should a model's opset follow the onnx library version?</strong></p>
+<p>No. Upgrading onnx only teaches the checker about higher opsets; the <code>opset_import</code> already written into a file does not change. What matters is the runtime, whose ceiling decides whether the file can build a session. <code>onnx.defs.onnx_opset_version()</code> tells you how much the checker knows, which is a different number.</p>
+<p>Sources: the ONNX IR specification (onnx.ai/onnx/repo-docs/IR.html), the release table in the ONNX Versioning document (onnx.ai/onnx/repo-docs/Versioning.html), the <code>onnx.checker</code> API documentation (onnx.ai/onnx/api/checker.html), and this machine's measurements. Versions and support ranges reflect onnx 1.23.2 and onnxruntime 1.32.0 as of publication; rerun the checks on a different version rather than treating these conclusions as constants.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>

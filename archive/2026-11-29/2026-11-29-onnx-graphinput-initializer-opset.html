@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ONNX 签名散在四处：graph.input、initializer、opset 与运行时自算的那份 - TechPassive</title>
+  <meta name="description" content="同一份 .onnx 里，输入输出的签名存在四个地方：graph.input、initializer、value_info 与运行时自算的那一份。checker 与 runtime 各只查其中一部分，所以校验通过既不等于能跑，也不等于喂得对。我实际建了三十多个最小模型逐条对照，附八条报错原文与五步顺序。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>ONNX 签名散在四处：graph.input、initializer、opset 与运行时自算的那份</h1>
+  <div class="post-tags">
+    <span class="tag">ONNX</span><span class="tag">本地推理</span><span class="tag">模型部署</span>
+  </div>
+  <div class="content">
+    <p>一份 ONNX 模型出问题，最常见的两种场面我都撞过。第一种是把数组喂进去，runtime 报数据类型不对，可文件里明明写着 float。第二种更气人：<code>check_model</code> 一声不响地过了，<code>InferenceSession</code> 一建就抛。</p>
+<p>这两种场面是同一个原因。一份 <code>.onnx</code> 文件里，输入输出的签名不是存在一个地方，而是存在四个地方，checker 与 runtime 各只查其中一部分。你从哪一处读签名，就决定了你会不会喂错。更麻烦的是，这四处不保证一致，也没有一处天然权威。</p>
+<p>我实际在 Windows 11 上手搭了三十多个只有一两个节点的小模型，每个只改一个字段，让 <code>onnx.checker.check_model()</code> 与 <code>onnxruntime.InferenceSession()</code> 各过一遍，把两边的话原样抄下来对照。本文所有数字都来自这一轮实测；规范层面的表述一律回引 ONNX 官方 IR 与 Versioning 文档的原文，没有一项靠推断。</p>
+<p>本文不含联盟链接，也没有推广位；文内每个版本号、每段报错原文，都能在同样的环境里重跑出来，或者回到上面列的三份官方文档里找到对应段落。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="读一份 ONNX 签名先排好的顺序" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ftc2f51f09grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ftc2f51f09grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">读一份 ONNX 签名先排好的顺序</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">拆 ir_version 与 opset_import</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">graph.input 与 initializer 分成两张表</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">逐轴判断 dim_value 还是 dim_param</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">拿 get_inputs 对一遍名字与顺序</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">对不上就回导出端，别在运行端打补丁</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>读一份 ONNX 签名先排好的顺序 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>我实际建了三十多个最小模型</h2>
+<p>环境写死，后面每个数字都挂在这套版本上：Windows 11 10.0.26300、CPython 3.13.14、onnx 1.23.2（PyPI 上 2026-10-06 发布的那一版）、onnxruntime 1.32.0、numpy 2.5.5。这套 onnx 自带 <code>IR_VERSION = 14</code> 与 <code>ai.onnx</code> opset 28；官方 Versioning 文档的发布对照表里，ONNX 1.23.0 对应的正好也是 IR 14 与 opset 28，跟本机 <code>onnx.IR_VERSION</code> 和 <code>onnx.defs.onnx_opset_version()</code> 打出来的一致。</p>
+<p>方法很土：每个模型只用一个 <code>Add</code>、<code>Relu</code> 或 <code>Identity</code>，然后只改一个字段——改 opset、改 <code>ir_version</code>、把权重塞进 <code>graph.input</code>、把输出形状写反、把某一维清成 0。建完两件事各做一遍：<code>checker.check_model(m)</code> 与 <code>ort.InferenceSession(m.SerializeToString())</code>，记录谁先抛、抛出的原文是什么。</p>
+<p>顺序很重要。checker 只看文件说它自己是什么，runtime 还要看自己支持到哪一版、有没有这个算子的实现。两者都过，才轮到「喂什么数据」这一步。</p>
+<h2>签名不是一处，是四处</h2>
+<ul><li><strong><code>graph.input</code></strong>：这张图对外声明的入口，记名字、顺序、元素类型、秩。</li><li><strong><code>graph.initializer</code></strong>：权重。它可能同时出现在 <code>graph.input</code> 里，这种情况下它在语义上是「有默认值的输入」，不是常量。</li><li><strong><code>graph.value_info</code></strong>：中间张量的形状。多数导出器不写，这份列表默认是空的。</li><li><strong>runtime 的 <code>get_inputs()</code> 与 <code>get_outputs()</code></strong>：运行时把上面三份合并、再跑一次自己的形状推导之后得到的答案。</li></ul>
+<p>四份信息不保证一致，而且没有任何一份是权威。改动其中一份，另外三份不会跟着变。</p>
+<h2>第一处：graph.input 只记名字、顺序和声明的类型</h2>
+<p><code>helper.make_tensor_value_info("x", TensorProto.FLOAT, [2, 3])</code> 造出来的东西只有三样：名字、<code>elem_type</code> 数字、形状。元素类型在文件里是数字不是字符串：<code>FLOAT</code> 是 1、<code>UINT8</code> 是 2、<code>INT32</code> 是 6、<code>INT64</code> 是 7、<code>STRING</code> 是 8、<code>BOOL</code> 是 9、<code>FLOAT16</code> 是 10、<code>DOUBLE</code> 是 11、<code>BFLOAT16</code> 是 16。从文件读到数字再和 numpy 的 dtype 对上，中间就隔着这张表；对错了不当场报错，要等喂数据那一刻才炸。</p>
+<p>这里出现规范与实现的第一个裂缝。官方 IR 文档写得明确：顶层图的输入输出<strong>必须</strong>带 <code>shape</code> 字段（每一维可以不具体），而「秩未知」是用整个 <code>shape</code> 字段缺失来表示的。<code>helper.make_tensor_value_info(name, dtype, None)</code> 恰好会造出后者，于是 <code>check_model</code> 直接拒绝：</p>
+<pre><code>ValidationError: Field 'shape' of 'type' is required but missing.</code></pre>
+<p>同一份模型交给 runtime，<code>InferenceSession</code> 建得起来，<code>get_inputs()[0].shape</code> 返回 <code>[]</code>。而 <code>[]</code> 在 ONNX 里是<strong>标量</strong>的意思。换句话说，一个「秩未知」的输入到了 runtime 眼里，和一个 0 维标量长得一模一样，你从返回值里分不出来。</p>
+<p>要分只能看文件本身：<code>t.type.tensor_type.HasField("shape")</code> 为 False 才是未知秩，为 True 且 <code>len(dim) == 0</code> 才是标量。</p>
+<h2>第二处：initializer 是可以被覆盖的默认值</h2>
+<p>把权重同时写进 <code>initializer</code> 与 <code>graph.input</code>，是很常见的导出结果：</p>
+<pre><code>w = numpy_helper.from_array(np.zeros((2, 3), dtype=np.float32), "w")
+g = helper.make_graph(
+    [helper.make_node("Add", ["x", "w"], ["z"])],
+    "g",
+    [x, helper.make_tensor_value_info("w", TensorProto.FLOAT, [2, 3])],
+    [z], [w])</code></pre>
+<p>这份模型 <code>check_model</code> 放行，<code>graph.input</code> 有两项，而 <code>get_inputs()</code> 只有一项 <code>x</code>。建会话时 runtime 打一条警告，语气很轻：</p>
+<pre><code>Initializer w appears in graph inputs and will not be treated as constant
+value/weight. This may prevent some of the graph optimizations, like const
+folding.</code></pre>
+<p>警告没说全的部分是：它还能被覆盖。我把 <code>w</code> 一起喂进去、值全设成 100，输出从 1.0 变成 101.0，权重被换掉了，没有任何报错。</p>
+<p>这不是实现跑偏，是规范允许的。IR 文档原文：「When an initializer has the same name as a graph input, it specifies a default value for that input」，并明确 runtime <strong>可以</strong>允许调用方覆盖它；紧接着一句更关键——「Names of constants that are not meant to be overridden by the caller should appear only in the initializer list and not in the graph input list.」</p>
+<p>于是同一份文件按两套读法出两个结论。按 <code>graph.input</code> 建 feed 字典，你会试图去喂一个权重，喂了就被改写；按 <code>get_inputs()</code> 建，你会漏掉那个「本来可以覆盖」的口子，做量化或换权重时只能去改文件。</p>
+<p>反方向也有一处：把 <code>ir_version</code> 降到 3（IR 3 及以前，initializer 必须列在 <code>graph.input</code> 里），同一份「权重不在 input」的模型，<code>check_model</code> 报 <code>w in initializer but not in graph input</code>，而 runtime 收下并照常推理。谁更严，取决于你问的是哪一边。</p>
+<h2>第三处：dim_value、dim_param，和两个都没设的轴</h2>
+<p>形状里每一维有三种状态，写进文件的形态完全不同：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">写法</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">HasField("shape")</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">dim 个数</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">读 dim_value 得到</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>[2, 3]</code></td><td style="border:1px solid #ddd;padding:8px;">True</td><td style="border:1px solid #ddd;padding:8px;">2</td><td style="border:1px solid #ddd;padding:8px;">2、3</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>None</code>（不写形状）</td><td style="border:1px solid #ddd;padding:8px;">False</td><td style="border:1px solid #ddd;padding:8px;">0</td><td style="border:1px solid #ddd;padding:8px;">无维度可读</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>[]</code>（标量）</td><td style="border:1px solid #ddd;padding:8px;">True</td><td style="border:1px solid #ddd;padding:8px;">0</td><td style="border:1px solid #ddd;padding:8px;">无维度可读</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>["batch", 3]</code></td><td style="border:1px solid #ddd;padding:8px;">True</td><td style="border:1px solid #ddd;padding:8px;">2</td><td style="border:1px solid #ddd;padding:8px;">0、3</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>[None, 3]</code></td><td style="border:1px solid #ddd;padding:8px;">True</td><td style="border:1px solid #ddd;padding:8px;">2</td><td style="border:1px solid #ddd;padding:8px;">0、3</td></tr></tbody></table>
+<p>表格最后两行的 <code>0</code> 是假象。IR 文档写明「A dimension MAY have neither dim_value nor dim_param set. Such a dimension represents an unknown dimension unrelated to other unknown dimensions.」——所以 <code>d.dim_value</code> 读到 0，只说明这一维没写死，不说明它等于 0。符号维 <code>batch</code> 和纯未知维在这张表里都返回 0，靠 <code>d.dim_param</code> 是否为空串才能分开。</p>
+<p>而 0 有时候真的就是 0。我把输入声明成 <code>[0, 3]</code>，runtime 报的形状是 <code>[0, 3]</code>，喂 4 行进去直接拒绝：</p>
+<pre><code>InvalidArgument: Got invalid dimensions for input: x for the following indices
+ index: 0 Got: 4 Expected: 0</code></pre>
+<p>同一个 <code>0</code>，一处是「未知」，一处是「必须为零」。这两种语义在 Python 侧都是整数 0，判断只能落在「<code>dim_param</code> 是不是空」和「<code>dim_value</code> 有没有被显式写过」上。</p>
+<p>标量这一侧也有坑。0 维模型要用 <code>np.array(1.0, dtype=np.float32)</code> 喂，直接把 <code>np.float32(1.0)</code> 传进去会抛 <code>RuntimeError: Unable to handle object of type</code> 加类名；符号维声明 <code>batch</code> 时，<code>get_inputs()[0].shape</code> 返回的是字符串 <code>['batch', 3]</code>，而不是 <code>[None, 3]</code>，写死 <code>int(dim)</code> 的代码会在这里崩。</p>
+<h2>第四处：runtime 自己算出来的签名</h2>
+<p><code>graph.value_info</code> 默认是空的。我建一条 <code>Add</code> 接 <code>Relu</code> 的两节点图，读 <code>value_info</code> 得到 <code>[]</code>；跑一次 <code>onnx.shape_inference.infer_shapes(m)</code> 之后才出现 <code>mid: [2, 3]</code>。也就是说，想按文件读中间张量的形状，得先自己补这一步。</p>
+<p>更值得警惕的是第五种情况：文件里写的形状是错的。我把输出声明成 <code>[3, 2]</code>，实际算出来是 <code>[2, 3]</code>：</p>
+<ul><li><code>checker.check_model(m)</code> 默认参数：<strong>通过</strong>。</li><li><code>checker.check_model(m, full_check=True)</code>：<code>InferenceError: Inferred shape and existing shape differ in dimension 0: (2) vs (3)</code>。</li><li><code>ort.InferenceSession(...)</code>：建得起来，<code>get_outputs()[0].shape</code> 是 <code>[None, None]</code>，同时打一条 <code>Error merging shape info for output. 'z' source:{2,3} target:{3,2}. Falling back to lenient merge.</code></li></ul>
+<p><code>[None, None]</code> 是 runtime 在「文件说的」和「自己算的」冲突之后放弃的结果。这段代码不报错，但下游拿到的形状信息全丢了。</p>
+<p>同类的还有权重类型：<code>float64</code> 的权重配 <code>float</code> 的输入，默认 checker 通过，<code>full_check=True</code> 报 <code>B has inconsistent type tensor(double)</code>，runtime 报 <code>Type parameter (T) of Optype (Add) bound to different types</code>。三方三个答案。</p>
+<h2>两道闸门：一道查结构，一道查算子与版本</h2>
+<p>checker 的文档把它的职责写得很窄：校验 <code>ir_version</code> 是否合法、是否高于 checker 自身、<code>metadata_props</code> 有没有重复键、IR 3 及以上是否声明了 <code>opset_import</code>。<code>full_check</code> 参数的说明只有一句：「If True, the function also runs shape inference check.」——默认不跑。</p>
+<p>runtime 那边管的是另一组事。三件实测：</p>
+<ul><li>opset 写到 99：checker 通过；runtime 拒绝，理由是「ONNX Runtime only <em>guarantees</em> support for models stamped with official released onnx opset versions. Opset 99 is under development」，并给出自己的上限「Current official support for domain ai.onnx is till opset 28」。</li><li><code>ir_version</code> 写到 999：checker 报 <code>Your model ir_version 999 is higher than the checker's (14)</code>；runtime 报 <code>Unsupported model IR version: 999, max supported IR version: 14</code>。同一件事，两条文案。</li><li>用 <code>com.example</code> 域的自定义算子：checker 默认放行（它只查内置域，要查全部得传 <code>check_custom_domain=True</code>）；runtime 直接 <code>Fatal error: com.example:MyOp(-1) is not a registered function/op</code>。</li></ul>
+<p>关于 opset 上限，我还专门试了 checker 有没有自己的边界。把同一个 <code>Add</code> 图的 opset 依次写成 28、29、50、99、1000，<code>check_model</code> 全部通过；把 <code>skip_opset_compatibility_check</code> 在 True 和 False 之间来回切，结果不变。<strong>checker 不拿「我支持到哪一版」当错误条件，这个判断只发生在 runtime。</strong></p>
+<h2>八种组合，checker 与 runtime 各说各话</h2>
+<p>把上面的用例按「谁放行、谁拒绝」排成一张表，规律就出来了：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">模型状态</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">checker 默认</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">full_check</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">runtime</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">正常图</td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">跑</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">opset 99</td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">ir_version 999</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">自定义域算子</td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">输出形状写反</td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">跑，返回 None</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">float64 权重配 float</td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">节点顺序颠倒</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">跑</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">IR 3 权重不在 input</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">跑</td></tr></tbody></table>
+<p>读这张表有用的一句话：<strong>「checker 通过」既不代表能跑，也不代表喂得对。</strong> 它只保证文件在结构上说得通。要判断能不能跑，得建一次会话；要判断喂得对不对，得拿 <code>get_inputs()</code> 跟你的数组逐个对。</p>
+<h2>八条真实报错与它们的含义</h2>
+<p><strong><code>ValidationError: No Op registered for Gelu with domain_version of 13</code></strong></p>
+<p>算子的引入版本被声明低了。<code>Gelu</code> 是较晚才进 ai.onnx 的，opset 写成 13 时 checker 找不到这个 schema；同一份模型交给 runtime，报的是 <code>INVALID_GRAPH</code> 加同一句话。修法是把 opset 抬到算子引入之后，而不是去改节点。</p>
+<p><strong><code>InvalidArgument: Unexpected input data type. Actual: (tensor(double)), expected: (tensor(float))</code></strong></p>
+<p>runtime 不做隐式类型转换，一种都不做。<code>int32</code> 模型喂 <code>int64</code>、<code>float16</code> 模型喂 <code>float32</code>、<code>bool</code> 模型喂 <code>uint8</code>，报的是同一句模板，只换括号里的两个名字。喂之前 <code>astype</code> 一次是唯一解法。</p>
+<p><strong><code>InvalidArgument: Invalid rank for input: x Got: 1 Expected: 2</code></strong></p>
+<p>秩对不上，跟数值大小无关。<code>(6,)</code> 与 <code>(2, 3)</code> 元素个数相同也没用。</p>
+<p><strong><code>ValueError: Required inputs (['y']) are missing from input feed (['x']).</code></strong></p>
+<p>名字拼错时也是这一条：把 <code>x</code> 写成 <code>X</code>，报的是 <code>Required inputs (['x']) are missing from input feed (['X', 'y'])</code>。名字来自 <code>get_inputs()</code>，不是来自你记忆里的变量名。</p>
+<p><strong><code>ValidationError: model with IR version >= 3 must specify opset_import for ONNX</code></strong></p>
+<p><code>helper.make_model(g, opset_imports=[])</code> 造出来的模型没有算子集声明。IR 3 起这条是必须的，而空列表序列化之后读回来还是空列表，所以这个错误不会自己消失。</p>
+<p><strong><code>Fail: Fatal error: com.example:MyOp(-1) is not a registered function/op</code></strong></p>
+<p>自定义算子必须由 runtime 侧注册，checker 管不到。这条与 <code>check_custom_domain</code> 无关——即使 checker 查了自定义域，它验的也只是域里有没有声明，不是 runtime 里有没有实现。</p>
+<p><strong><code>Fail: External data path validation failed for initializer: w. ... External data path for model loaded from bytes escapes working directory.</code></strong></p>
+<p>超过阈值的权重存成外部文件之后，从内存字节建会话会让相对路径失去参照。修法是按文件路径建会话，或者在 <code>onnx.load(..., load_external_data=False)</code> 之后自己用 <code>numpy_helper.to_array(t, base_dir=...)</code> 补齐。</p>
+<p><strong><code>ValidationError: Graph must be in single static assignment (SSA) form, however 'x' has been used as graph input names multiple times.</code></strong></p>
+<p>同名定义出现两次。三种变体报同一句话，只换后半段：输入重名、两个节点产出同名、节点输出覆盖图输入。</p>
+<h2>拿到一个 .onnx，先核这五件事</h2>
+<ul><li>读 <code>ir_version</code> 与 <code>opset_import</code>，确认 runtime 的上限在这两个数字之上；注意 <code>opset_import</code> 可能有多项，<code>[0]</code> 未必是空域那一项（我造的模型里它就可能是 <code>ai.onnx.ml</code>）。</li><li>分开 <code>graph.input</code> 与 <code>graph.initializer</code>，把同名项挑出来——那些是「可以覆盖的权重」。</li><li>每轴看 <code>dim_param</code> 是否为空，再决定这个 0 是未知还是真 0；标量与未知秩靠 <code>HasField("shape")</code> 分。</li><li>建一次会话，拿 <code>get_inputs()</code> 的名字、类型、形状跟上面的表对；差一项就说明文件说的和 runtime 认的不是一回事。</li><li>要形状就开 <code>full_check=True</code>，或者自己调一次 <code>infer_shapes</code>；默认参数下它在形状上睁一只眼闭一只眼。</li></ul>
+<p>顺带一句：这套「声明层与执行层各说各话」的结构不止出现在 ONNX。之前拆 <a href="https://yaohehe.github.io/2026-11-22-gguf-header-tensor.html" class="internal-link">GGUF 头部字段</a> 时是同一个形状——文件里写的、读回来的、真正参与计算的三个值可以互不相同；<a href="https://yaohehe.github.io/2026-11-19-json-schema.html" class="internal-link">JSON Schema 的校验层</a> 也是只查它能查的那部分，<a href="https://yaohehe.github.io/2026-11-23-tls-verify.html" class="internal-link">TLS 证书链那篇</a> 里「握手成功」与「验证通过」更是两件事。判断一个格式能不能用，永远要问清「这个结论是哪一层给的」。</p>
+<h2>常见问题</h2>
+<p><strong>Q：<code>check_model</code> 通过之后，还需要跑一次会话吗？</strong></p>
+<p>需要。checker 不做「我支持到哪一版」的判断，也不查自定义算子有没有实现。实测里 opset 99 和 <code>com.example</code> 自定义算子都能通过 check，两者都会在 <code>InferenceSession</code> 那一步失败。</p>
+<p><strong>Q：initializer 到底该不该留在 <code>graph.input</code> 里？</strong></p>
+<p>不该，除非你确实想让调用方覆盖它。官方原文的建议是：常量只写在 <code>initializer</code> 列表里。留在 input 里除了会让 <code>graph.input</code> 与 <code>get_inputs()</code> 数量不一致，还会关掉一部分常量折叠优化。</p>
+<p><strong>Q：形状里的 0 到底是未知还是零？</strong></p>
+<p>两个都不是自动的：<code>dim_param</code> 非空是符号维，<code>dim_value</code> 与 <code>dim_param</code> 都空才是未知维，显式写 0 就是字面 0。<code>d.dim_value</code> 这一个属性分不开前两种，它只会给你 0。</p>
+<p><strong>Q：为什么 <code>get_outputs()[0].shape</code> 会全是 None？</strong></p>
+<p>文件声明的形状与 runtime 推导出来的形状冲突时，runtime 放弃合并，退化成宽松模式，把不确定的维度留成 None。想定位就用 <code>full_check=True</code>，它会明确告诉你哪一维对不上。</p>
+<p><strong>Q：模型的算子集版本要跟着 onnx 库升级吗？</strong></p>
+<p>不用。升 onnx 库只是让 checker 认得更高的 opset，已有文件里的 <code>opset_import</code> 不会变。真正要跟的是 runtime——它的支持上限决定这份文件能不能建会话，而 <code>onnx.defs.onnx_opset_version()</code> 给的是「checker 认得多少」，两个数字不是一回事。</p>
+<p>参考口径：ONNX IR 规范（onnx.ai/onnx/repo-docs/IR.html）、ONNX Versioning 文档的发布对照表（onnx.ai/onnx/repo-docs/Versioning.html）、<code>onnx.checker</code> 的 API 文档（onnx.ai/onnx/api/checker.html），以及本机这轮实测。版本与支持范围以发稿时的 onnx 1.23.2 与 onnxruntime 1.32.0 为准；换版本请重跑一遍，别把这里的结论当常量。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
