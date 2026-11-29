@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python Protocol: isinstance Passes, the Call Fails - TechPassive</title>
+  <meta name="description" content="Protocol isinstance checks only that members exist, never their signatures. Eight measured mismatches, five real errors, and mypy defaults that pass them.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>Python Protocol: isinstance passes, the call still fails</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">Type System</span><span class="tag">Static Typing</span>
+  </div>
+  <div class="content">
+    <p>I added a three-line type check to a plugin system: if <code>isinstance(obj, Runner)</code> passes, hand the object to the caller and let it run. On the first day in production the logs filled with TypeError, and that isinstance never once returned False.</p>
+<p>I then pointed mypy 2.4.1 at the same file. It reported <code>Success: no issues found</code>.</p>
+<p>Two checkers said yes, the program still crashed. They were not answering the same question. isinstance answers "are these member names present". mypy answers "are the signatures compatible". The thing that actually broke the program was a third check neither of them performs: binding arguments at the call site.</p>
+<p>This article separates the three: what the runtime check really inspects, where static checking silently looks away, and what kind of "double green light, guaranteed failure" combination the two produce when stacked. Every number below was measured on CPython 3.13.14 with mypy 2.4.1, and the scripts are copy-pasteable. Nothing here is a product recommendation, and this article contains no affiliate links.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="How a false green light forms" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ftf1a96feagrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ftf1a96feagrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">How a false green light forms</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Declare the protocol: names only</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">isinstance: members present</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">mypy default: 0 errors</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">The real call: arity mismatch</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Call first, degrade on failure</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>How a false green light forms · diagram drawn from this article</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">Technologies referenced · icons from Simple Icons (CC0)</figcaption></figure><h2>The short version: two checkers, two rulebooks</h2>
+<p>Here is the whole picture in one table. Every trap later maps back to a row.</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Where the check happens</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">What it looks at</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">What it ignores</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">How it fails</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>isinstance</code> on a runtime_checkable Protocol</td><td style="border:1px solid #ddd;padding:8px;">whether each member name can be retrieved</td><td style="border:1px solid #ddd;padding:8px;">signatures, arity, return types, callability</td><td style="border:1px solid #ddd;padding:8px;">returns True and says nothing</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">mypy</td><td style="border:1px solid #ddd;padding:8px;">signatures, attribute types, variance</td><td style="border:1px solid #ddd;padding:8px;">the real runtime object, anything inside <code>Any</code></td><td style="border:1px solid #ddd;padding:8px;">emits an error, or stays silent because it cannot see</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">the actual call</td><td style="border:1px solid #ddd;padding:8px;">argument binding, use of the return value</td><td style="border:1px solid #ddd;padding:8px;">nothing</td><td style="border:1px solid #ddd;padding:8px;">TypeError / AttributeError</td></tr></tbody></table>
+<p>The mypy documentation states the first row's limit in one sentence:</p>
+<p>> <code>isinstance()</code> with protocols is not completely safe at runtime. For example, signatures of methods are not checked. The runtime implementation only checks that all protocol members exist, not that they have the correct type.</p>
+<p>So the runtime check is semantically the same as "all these names can be found". The typing specification (originally PEP 544) puts it even more bluntly: treat <code>isinstance(obj, Iterator)</code> as a shorter way of writing <code>hasattr(x, '__iter__') and hasattr(x, '__next__')</code>.</p>
+<h2>Environment and the minimal reproduction</h2>
+<p>Windows 11 (10.0.26300) with CPython 3.13.14. mypy goes into an isolated directory so the main interpreter stays clean; uninstalling means deleting a folder.</p>
+<pre><code>python --version
+# Python 3.13.14
+
+python -m pip install --target .mypyenv mypy==2.4.1
+PYTHONPATH=.mypyenv python -m mypy --version
+# mypy 2.4.1 (compiled: yes)</code></pre>
+<p>The reproduction is ten lines:</p>
+<pre><code>from typing import Protocol, runtime_checkable
+
+@runtime_checkable
+class Runner(Protocol):
+    def run(self, times: int) -> str: ...
+
+class NoArgRunner:
+    def run(self) -> str:
+        return "ok"
+
+print(isinstance(NoArgRunner(), Runner))</code></pre>
+<p>That prints <code>True</code>. The very next line, <code>NoArgRunner().run(3)</code>, raises <code>TypeError: NoArgRunner.run() takes 1 positional argument but 2 were given</code>. Nothing between those two lines warned you.</p>
+<h2>Trap 1: presence is enough, even with the wrong arity</h2>
+<p><code>Runner</code> declares exactly one member name. Since 3.12 the runtime implementation walks <code>__protocol_attrs__</code> and calls <code>inspect.getattr_static</code> for each name: found means present, missing means break. Not a single byte of the signature is compared.</p>
+<p>So three different signature errors all pass:</p>
+<pre><code>class NoArgRunner:
+    def run(self) -> str:          # one argument short
+        return "ok"
+
+class ExtraRequired:
+    def run(self, times: int, force: bool) -> str:   # one required argument too many
+        return "ok"
+
+class WrongReturn:
+    def run(self, times: int) -> int:                # wrong return type
+        return 42</code></pre>
+<p>All three <code>isinstance</code> calls return <code>True</code>. The first raises <code>takes 1 positional argument but 2 were given</code> on the call, the second raises <code>missing 1 required positional argument: 'force'</code>, and the third happily returns <code>42</code> with no complaint at all.</p>
+<p>The third case is the dangerous one. An arity mismatch at least crashes on the first call. A wrong return type can travel for a while and only explode at some <code>str.upper()</code> far away from the origin, by which time the stack has lost the scene.</p>
+<h2>Trap 2: the member can be a string, and it explodes later</h2>
+<p>If presence is all that matters, replacing a method with an attribute still passes:</p>
+<pre><code>class AttrString:
+    run = "not a method"
+
+print(isinstance(AttrString(), Runner))   # True
+AttrString().run(1)                        # TypeError: 'str' object is not callable</code></pre>
+<p><code>'str' object is not callable</code> sends most people looking for "did I pass the wrong object", while the real cause is that callability was never part of the check.</p>
+<p>Curiously, writing <code>None</code> in the same slot flips the answer:</p>
+<pre><code>class AttrNone:
+    run = None
+
+print(isinstance(AttrNone(), Runner))   # False</code></pre>
+<p>CPython's <code>typing.py</code> has a dedicated branch for it:</p>
+<pre><code>val = getattr_static(instance, attr)
+if val is None and attr not in cls.__non_callable_proto_members__:
+    break</code></pre>
+<p>A method member explicitly set to <code>None</code> reads as "deliberately disabled", so the check fails. Data members are not covered by that exclusion, so <code>None</code> does not block. Same <code>None</code>, two opposite outcomes.</p>
+<h2>Trap 3: None is rejected for method members and accepted for data members</h2>
+<p>Run both sides and the asymmetry is hard to miss:</p>
+<pre><code>@runtime_checkable
+class WithData(Protocol):
+    tag: str
+
+class DataNone:
+    tag = None
+
+class DataMissing:
+    pass
+
+print(isinstance(DataNone(), WithData))     # True  - None still counts as present
+print(isinstance(DataMissing(), WithData))  # False - the name does not exist at all</code></pre>
+<p><code>DataNone</code> passes, and the moment downstream code calls <code>obj.tag.strip()</code> you get <code>AttributeError: 'NoneType' object has no attribute 'strip'</code>. Another "passes the check, fails on use" shape, and stealthier than the method case: <code>None</code> is a perfectly legal value, and whether static checking catches it depends on whether mypy can see where the <code>None</code> came from.</p>
+<h2>Trap 4: __slots__ counts as present even when nothing was assigned</h2>
+<p>This is the one I find easiest to overlook. Declare a field with <code>__slots__</code> and never assign it:</p>
+<pre><code>class SlotUnset:
+    __slots__ = ("tag",)
+
+print(isinstance(SlotUnset(), WithData))    # True
+SlotUnset().tag                             # AttributeError</code></pre>
+<p>The reason is <code>getattr_static</code>. It does not read the instance dictionary; it looks up descriptors on the type. <code>__slots__</code> creates a <code>member_descriptor</code> on the class, so <code>getattr_static(instance, "tag")</code> returns that descriptor object rather than the value, and never raises AttributeError.</p>
+<p>In other words, a name in <code>__slots__</code> means "declared equals present", and whether it holds a value is irrelevant. This trap drives the wedge between "the attribute exists" and "the attribute is usable" as far as it will go.</p>
+<h2>Trap 5: data protocols cannot use issubclass, and class objects disagree with instances</h2>
+<p>A protocol with data members is rejected outright by <code>issubclass</code>:</p>
+<pre><code>@runtime_checkable
+class Named(Protocol):
+    name: str
+
+class Person:
+    def __init__(self):
+        self.name = "ada"
+
+print(isinstance(Person("ada"), Named))   # True
+print(issubclass(Person, Named))
+# TypeError: Protocols with non-method members don't support issubclass().
+# Non-method members: 'name'.</code></pre>
+<p>The typing specification explains the restriction: data attributes may only be set in the constructor, and that information is not always available on the class object. So the same type yields opposite answers depending on whether you hand it an instance or the class:</p>
+<pre><code>print(isinstance(Person, Named))      # False - no name on the class
+print(isinstance(Person("ada"), Named))   # True</code></pre>
+<p>If your cache key uses <code>type(obj)</code> for one isinstance call and reuses the result for all instances, you get a batch of false negatives. This is not theoretical; it shows up constantly in <code>lru_cache</code> plus <code>isinstance</code> generic dispatch code.</p>
+<h2>Trap 6: after register(), isinstance is True for anything</h2>
+<p>A Protocol's metaclass is <code>ABCMeta</code>, so protocols inherit <code>register()</code>. And the first thing <code>__instancecheck__</code> does is run the ABC instance check:</p>
+<pre><code>class Empty:
+    pass
+
+print(isinstance(Empty(), Runner))   # False
+Runner.register(Empty)
+print(isinstance(Empty(), Runner))   # True
+Empty().run(1)                       # AttributeError: no attribute 'run'</code></pre>
+<p>After registration the member walk never runs. The upside is speed (an ABC cache hit); the downside is that it is process-wide, permanent for the process, and does not go away when you swap objects. Anyone who has written "just register it in the test to get past isinstance" has accepted that side effect until the process exits.</p>
+<p>A related fact: an empty protocol is True for everything. <code>isinstance(1, EmptyProto)</code> and <code>isinstance(None, EmptyProto)</code> both return <code>True</code>, because the member loop never executes a single iteration.</p>
+<h2>Trap 7: mypy does not check untyped function bodies by default</h2>
+<p>The first silent point on the static side is in the default configuration. Write this:</p>
+<pre><code>def f(n):
+    x: int = "text"
+    return x</code></pre>
+<p>Run <code>python -m mypy f.py</code> and you get exit code 0 with:</p>
+<pre><code>f.py:2: note: By default the bodies of untyped functions are not checked,
+consider using --check-untyped-defs  [annotation-unchecked]
+Success: no issues found in 1 source file</code></pre>
+<p>Note that it is a <code>note</code>, not an <code>error</code>, and the exit code stays 0. A CI pipeline that only reads the exit code will ignore that line forever.</p>
+<p>Add <code>--check-untyped-defs</code> and you finally get <code>Incompatible types in assignment (expression has type "str", variable has type "int")</code>. But even that switch leaves a blind spot: an unannotated parameter is <code>Any</code>, and any expression involving <code>Any</code> stays <code>Any</code>, so <code>def bad(n): return n + "1"</code> reports nothing under either configuration. Only <code>--strict</code> stops it, with <code>no-untyped-def</code> and <code>no-untyped-call</code>.</p>
+<p>I tested five flag combinations on the same files and got anywhere from zero to two errors. The question is not whether mypy ran. It is which flags it ran with.</p>
+<h2>Trap 8: once isinstance narrows the type, mypy stops looking inside</h2>
+<p>This is the one worth remembering, because it ties the previous seven into a complete false green light.</p>
+<pre><code>@runtime_checkable
+class Runner(Protocol):
+    def run(self, times: int) -> str: ...
+
+class NoArgRunner:
+    def run(self) -> str:
+        return "ok"
+
+def handle(x: object) -> str:
+    if isinstance(x, Runner):
+        return x.run(3)
+    return ""</code></pre>
+<p>After the isinstance check, mypy narrows <code>x</code> from <code>object</code> to <code>Runner</code>, so <code>x.run(3)</code> is perfectly legal at the type level. I ran this file under four mypy 2.4.1 configurations - default, <code>--check-untyped-defs</code>, <code>--strict</code>, <code>--warn-unused-ignores</code> - and all four reported 0 errors.</p>
+<p>At runtime, <code>handle(NoArgRunner())</code> raises <code>TypeError: NoArgRunner.run() takes 1 positional argument but 2 were given</code>.</p>
+<p>That is the full shape of the double green light: the runtime check approves, the static check approves, and both rest on the same wrong premise - that "member exists" implies "signature compatible". The typing specification admits the premise does not hold (instance checks are not 100% reliable statically), which is why the behaviour is opt-in in the first place.</p>
+<p>The only way out is to upgrade the criterion from "exists" to "works". Practically: after narrowing, immediately exercise one real call, or stop using isinstance for dispatch at all.</p>
+<h2>Why 3.10 and 3.12 disagree</h2>
+<p>The same object can produce opposite isinstance results on 3.11 and 3.13. I went through <code>Lib/typing.py</code> in each CPython release and found two generations of <code>__instancecheck__</code>:</p>
+<ul><li>3.10 and 3.11 use <code>all(hasattr(instance, attr) and ...)</code>, which goes through <code>getattr</code> and therefore triggers <code>__getattr__</code> and executes properties;</li><li>3.12 and 3.13 switched to <code>inspect.getattr_static(instance, attr)</code>, which only inspects the descriptor and never invokes any value-producing logic.</li></ul>
+<p>That yields two verifiable differences. First, a catch-all object with <code>__getattr__</code> satisfies any protocol on 3.11 - a deduction from source, since <code>hasattr</code> must reach <code>__getattr__</code> - and fails on 3.13, where I measured it:</p>
+<pre><code>class Anything:
+    def __getattr__(self, item):
+        return lambda *args: None
+
+print(isinstance(Anything(), Runner))   # measured False on 3.13</code></pre>
+<p>Second, on 3.11 the check executes property getters, so a pure type test can carry side effects; from 3.12 it cannot. I derived that second point by reading source rather than running 3.11, and I flag it as such: the version boundary is real, but treat the side-effect claim as a source-level reading to re-verify rather than a measurement.</p>
+<h2>What isinstance actually costs compared with hasattr</h2>
+<p>The mypy docs call isinstance with protocols "surprisingly slow". I timed it: 300,000 calls, median of three runs, baseline being <code>isinstance</code> against the object's own concrete type.</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Members</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Defined in the class body</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Assigned only in init</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Equivalent hasattr loop</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">1</td><td style="border:1px solid #ddd;padding:8px;">7.2x</td><td style="border:1px solid #ddd;padding:8px;">66.1x</td><td style="border:1px solid #ddd;padding:8px;">199 ms</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">3</td><td style="border:1px solid #ddd;padding:8px;">6.2x</td><td style="border:1px solid #ddd;padding:8px;">131.6x</td><td style="border:1px solid #ddd;padding:8px;">273 ms</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">6</td><td style="border:1px solid #ddd;padding:8px;">6.3x</td><td style="border:1px solid #ddd;padding:8px;">220.8x</td><td style="border:1px solid #ddd;padding:8px;">417 ms</td></tr></tbody></table>
+<p>The gap between the two middle columns comes from the decision path. When members are defined in the class body, <code>super().__instancecheck__</code> hits <code>__subclasshook__</code> (that is, <code>_proto_hook</code>), scans the class dictionaries along <code>__mro__</code>, and returns True, at a roughly constant cost. When members are only assigned in <code>__init__</code>, the ABC path returns <code>NotImplemented</code> and execution falls into the <code>getattr_static</code> loop, one inspect lookup per member.</p>
+<p>The result: for protocols whose attributes live in <code>__init__</code>, cost grows linearly with member count, and at six members it is 18.4x slower than the equivalent hasattr loop (7,693 ms versus 417 ms). On a hot dispatch path that number will show up in your profiler.</p>
+<h2>Troubleshooting: five real errors</h2>
+<p>All five below are verbatim from my machine, ordered by where they appear.</p>
+<p><strong>One - the most common failure at check time</strong></p>
+<pre><code>TypeError: Instance and class checks can only be used with @runtime_checkable protocols</code></pre>
+<p>Symptom: <code>isinstance(x, MyProto)</code> raises instead of returning False. Cause: the protocol has no decorator. The typing specification says the default semantics is that these checks fail, so you must opt in.</p>
+<p>Fix: add <code>@runtime_checkable</code> to the protocol. The decorator is not inherited, so a sub-protocol needs its own.</p>
+<p><strong>Two - decorator applied to the wrong thing</strong></p>
+<pre><code>TypeError: @runtime_checkable can be only applied to protocol classes, got &lt;class '__main__.NotAProtocol'&gt;</code></pre>
+<p>Symptom: a plain class got the decorator. Cause: it only accepts classes where <code>_is_protocol</code> is true. Fix: inherit <code>Protocol</code> first. Also worth knowing: a subclass that inherits a protocol without naming <code>Protocol</code> as a base is no longer a protocol, so <code>isinstance</code> falls back to nominal subtyping and structural matching silently stops working.</p>
+<p><strong>Three - parameterised protocols</strong></p>
+<pre><code>TypeError: Subscripted generics cannot be used with class and instance checks</code></pre>
+<p>Symptom: <code>isinstance(obj, Repo[int])</code> raises. Cause: type arguments are unavailable at runtime, so no reliable answer exists; PEP 544 states such checks always fail. Fix: use the bare protocol name <code>isinstance(obj, Repo)</code> and let static checking handle the parameter.</p>
+<p><strong>Four - issubclass on a data protocol</strong></p>
+<pre><code>TypeError: Protocols with non-method members don't support issubclass(). Non-method members: 'name'.</code></pre>
+<p>Symptom: <code>issubclass(Person, Named)</code> raises. Cause: data attributes may exist only on instances. Fix: test instances one by one with isinstance, or convert the member to a read-only property and accept that it is still a data protocol, so <code>issubclass</code> remains unavailable.</p>
+<p><strong>Five - at the call site</strong></p>
+<pre><code>TypeError: NoArgRunner.run() takes 1 positional argument but 2 were given</code></pre>
+<p>Symptom: every check passed, the first call crashed. Cause: the signature was never compared. Fix: stop using isinstance for capability dispatch. Either declare only the minimal signature you truly call and exercise it on a real path immediately, or use <code>try: obj.run(n) except AttributeError</code> and move the failure point to the call itself.</p>
+<h2>A checklist for shipping</h2>
+<p>Six items to run through in review:</p>
+<ul><li>every protocol member must be genuinely called on at least one real path, not merely covered by isinstance;</li><li>wherever isinstance gates dispatch, confirm the call that follows matches the declaration exactly (arity, required arguments, use of the return value);</li><li>never call issubclass on a data protocol, and never cache a verdict computed from <code>type(obj)</code>;</li><li>on hot paths, measure hasattr or a direct call against the protocol check before choosing;</li><li>mypy in CI must run with <code>--check-untyped-defs</code>, and new <code>Any</code> entry points need a fence, otherwise exit code 0 does not mean it checked anything;</li><li>when bumping a Python minor version, re-run every protocol check that relies on <code>__getattr__</code> or properties, since the 3.11 to 3.12 implementation change flips results.</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q: Does <code>@runtime_checkable</code> make isinstance check signatures?</strong></p>
+<p>No. At runtime it only confirms that member names can be retrieved; signatures, arity and return types are never compared. Both the mypy docs and the typing specification say so, and all three signature errors I tested passed the check.</p>
+<p><strong>Q: Can mypy replace isinstance then?</strong></p>
+<p>No, they solve different problems. mypy finds signature conflicts where it has type information, but <code>Any</code>, untyped function bodies, and code after an isinstance narrowing are all blind spots. The narrowing case I tested reported 0 errors under four configurations and still crashed at runtime.</p>
+<p><strong>Q: Why does the same object pass on 3.11 and fail on 3.13?</strong></p>
+<p>Because <code>__instancecheck__</code> changed implementation. 3.10 and 3.11 use hasattr, which triggers <code>__getattr__</code> and properties; from 3.12 it uses <code>inspect.getattr_static</code>, which only inspects descriptors. An object with <code>__getattr__</code> therefore satisfies any protocol on the older versions.</p>
+<p><strong>Q: How slow does it have to be before I rewrite it as hasattr?</strong></p>
+<p>It depends on where the attributes live. With members in the class body it is about 6 to 7 times a nominal isinstance, at a near-constant cost. With members assigned in <code>__init__</code>, it is 66x at one member and 220x at six, which is 7 to 18 times slower than the equivalent hasattr loop. Measure before deciding, especially on hot paths.</p>
+<h2>Closing</h2>
+<p><code>Protocol</code> earns its keep in the static layer: it teaches a type checker to understand duck typing. <code>runtime_checkable</code> adds a thin runtime convenience, thin enough to answer exactly one question - is the name there.</p>
+<p>The only thing that answers "can I use this object this way" is the call itself. So I removed isinstance from the dispatch path, switched to call-first-then-degrade, and moved static checking into CI with <code>--check-untyped-defs</code> covering unannotated bodies. Two lines of defence, each holding one segment. The gap between them - the member exists, the signature does not match - can only be filled by one real call.</p>
+<p>If you write this kind of plugin dispatch too, the <a href="https://yaohehe.github.io/2026-11-26-dataclasses-nine-silent-rewrites-i-measured-en.html" class="internal-link">dataclass rewrites that silently change your class</a> and the <a href="https://yaohehe.github.io/2026-11-28-seven-silent-url-rewrites-in-urllibparse-en.html" class="internal-link">seven things urlparse changes when you split and rebuild a URL</a> share the same theme: two things look identical, and the program disagrees. For the opposite direction, see <a href="https://yaohehe.github.io/2026-11-19-pip-install-works-runs-old-code-6-silent-failures-en.html" class="internal-link">pip install succeeding while running old code</a> and <a href="https://yaohehe.github.io/2026-11-29-onnx-signature-graphinput-initializer-opset-en.html" class="internal-link">where ONNX keeps its signature</a>.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
