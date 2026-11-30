@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>mypy 2.4.1 首跑实测：Success 之后还有六层没通电 - TechPassive</title>
+  <meta name="description" content="把 mypy 2.4.1 接进 CI 的前一周最容易踩的坑逐条实测：未标注函数体压根不进检查、follow-imports 一改成 skip 三条错误全消失、缺失依赖整棵树变 Any、ignore 挂错行与写错错误码、ini 里给正则会加引号、配置根本没被读到。附 strict 从 0 到 11 条的实测曲线与四条真实报错。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>mypy 2.4.1 首跑：Success 之后六层静默放行</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">mypy</span><span class="tag">静态类型</span>
+  </div>
+  <div class="content">
+    <p>把 mypy 接进 CI 的那一周，最容易犯的错是只看最后一行。<code>Success: no issues found in 1 source file</code> 加上退出码 0，看上去像「全部通过」，实际它只说明一件事：mypy 真正检查到的那些地方没有报错。而「检查到哪些地方」本身是可以被配置、被忽略、被写错，然后静默收缩的。</p>
+<p>我实际测试了 mypy 2.4.1（<code>mypy --version</code> 输出 <code>mypy 2.4.1 (compiled: yes)</code>，从 PyPI 装进独立目录），环境是 Windows 11 10.0.26300 上的 CPython 3.13.14。为了不把结论写成猜测，我建了六个互不干扰的最小仓库，把「看起来开了其实没开」的路径一条一条走完。下面每条都带可复现的命令与原始输出。</p>
+<p>同一台机器、同一份代码，什么都不加是 0 条错误，换成 <code>--strict</code> 是 11 条。中间隔着六层闸门，每一层都默认半开。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="一次 mypy 运行真正经过的六道闸" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ftc671bde7grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ftc671bde7grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">一次 mypy 运行真正经过的六道闸</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">函数体是否进入检查</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">被导入模块是否跟进</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">缺失依赖是否变 Any</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">这一行 ignore 是否对得上</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">配置文件是否被读到</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">模块级放行是否命中</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>一次 mypy 运行真正经过的六道闸 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>先说结论：Success 是对检查范围说的</h2>
+<p>默认配置下 mypy 只对已经标注类型的函数体做完整类型推断。没有标注的函数，参数与返回值都按 <code>Any</code> 处理，函数体直接跳过。默认值叫 <code>check_untyped_defs = False</code>，官方命令行文档写得很直白：「By default the bodies of functions without annotations are not type checked.」</p>
+<p>这意味着一个很常见的仓库状态：几个核心文件有完整标注，一半业务代码没标注。你把 mypy 跑一遍，绿了，然后以为业务代码没问题。实际上那部分代码一行都没被推演过。</p>
+<p>实测的最小复现：</p>
+<pre><code>def add(a, b):
+    x: int = "s"
+    return 1 + "a"
+
+add(1, 2)</code></pre>
+<p>默认跑一次：</p>
+<pre><code>A_untyped.py:2: note: By default the bodies of untyped functions are not checked, consider using --check-untyped-defs  [annotation-unchecked]
+Success: no issues found in 1 source file</code></pre>
+<p>退出码 0。里面那两个错误——把 <code>"s"</code> 赋给 <code>int</code>、把 <code>int</code> 和 <code>str</code> 相加——一个都没报。加上 <code>--check-untyped-defs</code> 之后：</p>
+<pre><code>A_untyped.py:2: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+A_untyped.py:3: error: Unsupported operand types for + ("int" and "str")  [operator]
+Found 2 errors in 1 file (checked 1 source file)</code></pre>
+<p>注意那条 <code>note:</code>。它是唯一的线索，而且默认只在文件里出现一次。如果 CI 只 grep <code>error:</code> 或者只看退出码，这条 note 等于不存在。</p>
+<h2>第二层：跨文件检查被 follow-imports 掐断</h2>
+<p><code>follow_imports</code> 有四个值，默认 <code>normal</code>。四个值在同一份代码上的差别大到像四个不同工具。</p>
+<p>被测结构：<code>pkgb/lib.py</code> 里有两个错误（一处错误赋值、一处错误返回），<code>main_b2.py</code> 从里面导入一个常量再错用一次。</p>
+<p><code>--follow-imports=normal</code>：</p>
+<pre><code>pkgb\lib.py:1: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+pkgb\lib.py:5: error: Incompatible return value type (got "str", expected "int")  [return-value]
+main_b2.py:3: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+Found 3 errors in 2 files (checked 1 source file)</code></pre>
+<p><code>--follow-imports=silent</code>：</p>
+<pre><code>main_b2.py:3: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+Found 1 error in 1 file (checked 1 source file)</code></pre>
+<p><code>--follow-imports=skip</code>：</p>
+<pre><code>Success: no issues found in 1 source file</code></pre>
+<p>退出码 0，一条都不剩。原因是 <code>skip</code> 把没在命令行里点名的模块整个当成 <code>Any</code>，<code>pkgb.lib.VALUE</code> 的类型信息一起丢了，于是调用点那个「<code>int</code> 赋给 <code>str</code>」的错也无从判断。<code>silent</code> 只是不打印被导入模块的错误，类型信息还在，所以调用点照样报错。这两个值常被当成同义词，实际后果差一整条错误。</p>
+<p>还有一处更隐蔽的：输出里 <code>Found 3 errors in 2 files (checked 1 source file)</code> ——两个文件报了错，计数却说只检查了 1 个。那个 <code>checked N</code> 只数命令行点名的文件，不数跟进进来的模块。用这个数字做门禁（比如要求 <code>checked</code> 大于等于 50）会得到很有把握的错误答案。</p>
+<p><code>--follow-imports=error</code> 则是第四种口径：</p>
+<pre><code>main_b2.py:1: error: Import of "pkgb.lib" ignored  [misc]
+main_b2.py:1: note: (Using --follow-imports=error, module not passed on command line)</code></pre>
+<p>它会明确告诉你「这个导入被忽略了」。四个值里只有这一个会把自己的行为说出来。</p>
+<h2>第三层：ignore_missing_imports 把整棵依赖树变成 Any</h2>
+<p>不少项目为了消掉一片 <code>import-not-found</code>，直接在全局配置里写 <code>ignore_missing_imports = True</code>。这条开关的名字只说了一半：它不只是不报错，它是把那个模块的一切——属性、方法签名、返回值——全部当成 <code>Any</code>。</p>
+<p>实测：一个名叫 <code>totally_missing_pkg</code> 的模块（磁盘上并不存在）。默认：</p>
+<pre><code>C_missing.py:1: error: Cannot find implementation or library stub for module named "totally_missing_pkg"  [import-not-found]
+C_missing.py:3: note: Revealed type is "Any"</code></pre>
+<p>加了 <code>--ignore-missing-imports</code> 之后，报错消失，<code>Any</code> 留下。再写两行明显错的用法：</p>
+<pre><code>x: int = m.no_such_attribute
+y: str = m.anything.call(1, 2, 3)</code></pre>
+<p>带 <code>--ignore-missing-imports</code> 跑：<code>Success: no issues found in 1 source file</code>，退出码 0。不存在的属性、随便几个参数的调用，全过。</p>
+<p>正确的收窄方式是按模块点名，而不是全局开：</p>
+<pre><code>[mypy-requests.*]
+ignore_missing_imports = True</code></pre>
+<p>这样你自己写的模块缺 stub 仍然会报，第三方库的空白被局部吸收。判断标准很简单：如果一个包你根本不用它的类型信息，点名放行；如果它迟早要标注，就别放。</p>
+<h2>第四层：type: ignore 的三个陷阱</h2>
+<p><code># type: ignore</code> 是这套工具链里最容易被当成消音键的东西。它有三个坑，实测都能复现。</p>
+<p>第一个坑：裸 ignore 吞掉一切，过期了也没人管。一行裸 <code># type: ignore</code> 会压制该行的所有错误码。代码改完之后这行什么都不压了，默认也不会提醒。<code>warn_unused_ignores</code> 默认关闭。实测：</p>
+<pre><code>D_ignore.py:3: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+D_ignore.py:3: note: Error code "assignment" not covered by "type: ignore[operator]" comment</code></pre>
+<p>加 <code>--warn-unused-ignores</code> 之后多出来：</p>
+<pre><code>D_ignore.py:4: error: Unused "type: ignore" comment  [unused-ignore]</code></pre>
+<p>那条 <code>unused-ignore</code> 就是「这行已经不需要压制了」。它默认不出现，所以仓库里堆了三年的一百个 ignore，没有一个会被翻出来。</p>
+<p>第二个坑：写了错误码，但码不对。<code># type: ignore[operator]</code> 挂在一条 <code>[assignment]</code> 错误上，错误不会被压住，只在下面补一句 <code>note: Error code "assignment" not covered by "type: ignore[operator]" comment</code>。这算好事，它至少说了。但如果某条 note 被日志级别过滤掉，你看到的就是「加了 ignore 还是报错」，然后开始怀疑 mypy。</p>
+<p>第三个坑：位置错了。两个实测结果：</p>
+<ul><li>挂在 <code>def</code> 行上的 ignore 不管函数体内的错误。把 <code># type: ignore</code> 写在 <code>def one()</code> 那一行后面，函数体里 <code>x: int = "s"</code> 照样报。</li><li>多行表达式里，错误报在操作数那一行，不是你写 ignore 的那一行。实测这段三元相加，错误报在 <code>"s")</code> 那一行（<code>Unsupported operand types for + ("int" and "str")  [operator]</code>），在第 1 行或第 2 行加 ignore 都没用。</li></ul>
+<h2>第五层：配置文件可能压根没被读到</h2>
+<p>配置查找规则是：从当前工作目录开始，一层一层往上找 <code>mypy.ini</code>、<code>.mypy.ini</code>、<code>pyproject.toml</code>、<code>setup.cfg</code>，谁也不覆盖谁——官方文档原话是「there is no merging of configuration files」。一个目录里同时有 <code>mypy.ini</code> 和 <code>pyproject.toml</code> 时，<code>mypy.ini</code> 赢。</p>
+<p>实测两种翻车方式：</p>
+<ul><li>仓库根目录跑 mypy，配置写在子目录 <code>nested/mypy.ini</code> 里，结果找不到配置，用全套默认值，<code>Success</code> 退出 0。配置里的 <code>check_untyped_defs = True</code> 完全没生效。</li><li>反过来，配置在父目录、在子目录里跑，会被找到（向上走）。所以「往上找」是有的，「往下找」是没有的。</li></ul>
+<p>这就是 CI 里最常见的错位：配置放在 <code>backend/mypy.ini</code>，CI 的 <code>cd</code> 停在仓库根，<code>mypy backend/</code> 一跑，绿了。想确认到底读了哪个文件，用 <code>-v</code> 看第一行，或者干脆在命令里显式写 <code>--config-file backend/mypy.ini</code>。后者最稳，因为它写错会报错退出，而不是静默降级。</p>
+<h2>第六层：ini 里给正则加引号，等于没写</h2>
+<p>这条我踩得最久。<code>exclude</code> 在 ini 里是裸值，不是字符串字面量。你在 <code>mypy.ini</code> 里写 <code>exclude = "skip"</code>，那两个引号会成为正则的一部分，变成「匹配带引号的 skip」，永远不会命中，而且没有任何告警。</p>
+<p>实测同一个值（<code>skip</code>）三种写法：</p>
+<ul><li><code>mypy.ini</code> 写 <code>exclude = skip</code>，结果 <code>Found 1 error in 1 file (checked 1 source file)</code>，<code>skip/c.py</code> 被正确排除。</li><li><code>mypy.ini</code> 写 <code>exclude = "skip"</code>，结果 <code>Found 2 errors in 2 files (checked 2 source files)</code>，排除失效。</li><li><code>pyproject.toml</code> 写 <code>exclude = "skip"</code>，生效。因为 TOML 会替你剥掉引号。</li></ul>
+<p>同一个正则、同一个位置，换个文件格式，一个生效一个不生效。这就是「配置写了但没起作用」的典型形态：没有报错、没有提示，只是检查范围悄悄变大或者变小。</p>
+<p>顺带一个更狠的：<code>files</code> 也吃同样的亏。<code>mypy.ini</code> 里写 <code>files = "skip"</code>，直接炸成</p>
+<pre><code>"skip": error: Cannot read file: Invalid argument
+Found 1 error in 1 file (errors prevented further checking)</code></pre>
+<p>退出码 2。这个至少会喊，<code>exclude</code> 不会。</p>
+<h2>第七层：模块级放行与没人告警的拼写错误</h2>
+<p><code>ignore_errors</code> 是模块级开关，一个 section 把整个模块的错误全部吞掉：</p>
+<pre><code>[mypy-mod.*]
+ignore_errors = True</code></pre>
+<p>实测 <code>mod/m.py</code> 里有一处 <code>v: int = "s"</code>，跑出来是 <code>Success: no issues found in 1 source file</code>，退出码 0。这类 section 通常是为了「先让新接的子系统别卡 CI」加的，加完就忘了。它没有任何过期提示。</p>
+<p>配套的还有一个默认关闭的开关：<code>warn_unused_configs</code> 默认 <code>False</code>。你写了一个拼错的 section，比如 <code>[mypy-nonexistent.*]</code>，mypy 默认一声不出。加上 <code>--warn-unused-configs</code> 之后只有一条 note：</p>
+<pre><code>mypy.ini: note: unused section(s): [mypy-nonexistent.*]
+Success: no issues found in 1 source file</code></pre>
+<p>注意它还是 <code>note</code>，退出码还是 0。也就是说拼错的 section 名、永远不命中的通配，都可以陪你过完整个 CI。</p>
+<h2>从 0 条到 11 条：strict 该怎么一步步开</h2>
+<p>拿一份很像真实业务代码的 40 行样本（一个没标注的类、一个从 <code>json.load</code> 返回 <code>Any</code> 的函数、几个 <code>dict</code> / <code>list</code> 泛型、一个过期的 ignore），逐级加旗标，记录错误数：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">加到这个程度</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">错误数</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">默认</td><td style="border:1px solid #ddd;padding:8px;">0</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>--check-untyped-defs</code></td><td style="border:1px solid #ddd;padding:8px;">0</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">再加 <code>--disallow-untyped-defs</code></td><td style="border:1px solid #ddd;padding:8px;">4</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">再加 <code>--disallow-any-generics</code></td><td style="border:1px solid #ddd;padding:8px;">7</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">再加 <code>--warn-return-any</code></td><td style="border:1px solid #ddd;padding:8px;">9</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">再加 <code>--warn-unused-ignores</code></td><td style="border:1px solid #ddd;padding:8px;">10</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>--strict</code></td><td style="border:1px solid #ddd;padding:8px;">11</td></tr></tbody></table>
+<p>第一格和第二格都是 0，这是最值得记住的一行：<code>check_untyped_defs</code> 单独打开时，如果函数体里没有「标注过的变量被赋错类型」这类错误，它一条都不会报。真正让它开始咬人的是 <code>disallow_untyped_defs</code>——先逼你标注，<code>check_untyped_defs</code> 才有东西可查。很多人第一步就开 <code>check_untyped_defs</code>，然后觉得「开了跟没开一样」，就是卡在这里。</p>
+<p><code>--strict</code> 一共等于 13 个旗标，官方文档逐个列出：<code>--disallow-any-generics</code>、<code>--disallow-subclassing-any</code>、<code>--disallow-untyped-calls</code>、<code>--disallow-untyped-defs</code>、<code>--disallow-incomplete-defs</code>、<code>--check-untyped-defs</code>、<code>--disallow-untyped-decorators</code>、<code>--warn-redundant-casts</code>、<code>--warn-unused-ignores</code>、<code>--warn-return-any</code>、<code>--no-implicit-reexport</code>、<code>--strict-equality</code>、<code>--extra-checks</code>。</p>
+<p>它还不是最高优先级。文档明确说：单独指定相反行为的旗标会覆盖 strict 的对应项，且与顺序无关。实测 <code>--strict --allow-untyped-defs</code> 与 <code>--allow-untyped-defs --strict</code> 都给 8 条，完全一样。所以「把 strict 写在最后就能盖住前面」是错的。</p>
+<p>还有一条默认值容易被忽略：目标 Python 版本默认取运行 mypy 的那个解释器。我在 3.13.14 上跑，<code>type Alias = int</code>（3.12 才有的语法）直接过。加 <code>--python-version 3.10</code> 才现形：</p>
+<pre><code>V_ver.py:1: error: "type" statements: requires Python 3.12 or newer (current target: Python 3.10)  [syntax]</code></pre>
+<p>如果你的项目目标是 3.9 / 3.10，而 CI 的 mypy 跑在 3.13 上，就会有一整类「新语法在旧目标上不可用」的问题被放过。<code>python_version</code> 要显式写。</p>
+<h2>Troubleshooting：四条真实报错</h2>
+<p>第一条，<code>No module named mypy</code>：</p>
+<pre><code>C:\Users\xuany\.workbuddy\binaries\python\versions\3.13.12\python.exe: No module named mypy</code></pre>
+<p>原因是用 <code>-m mypy</code> 调用，但 mypy 装在另一个环境（我这次装进了独立目录）。排查顺序是先确认 <code>python -m mypy --version</code> 能不能出声，再确认解释器路径是不是 CI 里那一个。<code>which mypy</code> 找到的脚本可能挂在完全不同的解释器上。</p>
+<p>第二条，<code>"skip": error: Cannot read file: Invalid argument</code>：</p>
+<pre><code>"skip": error: Cannot read file: Invalid argument
+Found 1 error in 1 file (errors prevented further checking)</code></pre>
+<p>退出码 2。原因就是在 <code>mypy.ini</code> 里给 <code>files</code> 加了引号。把引号去掉即可。注意这条错误把引号原样打了出来，<code>"skip":</code> 就是这个线索——路径前面带引号，说明配置值里真的存了引号字符。</p>
+<p>第三条，<code>mypy: error: Invalid error code(s): no-such-code</code>：</p>
+<pre><code>mypy: error: Invalid error code(s): no-such-code
+Found 1 error in 1 file (errors prevented further checking)</code></pre>
+<p>退出码 2。<code>--disable-error-code</code> 传了不存在的码。这个校验是好事，说明错误码拼错会被拦住；但同一份配置里如果错的是 section 名，就不会有这个待遇（见第七层）。</p>
+<p>第四条，<code>There are no .py[i] files in directory '.'</code>：</p>
+<pre><code>There are no .py[i] files in directory '.'</code></pre>
+<p>退出码 2。<code>exclude</code> 把所有文件都排掉了，mypy 一个文件都没找到。这个退出码在 CI 里常被当成「失败」，实际含义是「没检查任何东西」。真正的危险版本是反过来：文件被排除掉一半，还剩几个，于是退出 0、<code>checked 3 source files</code>，你看不出少了一半。</p>
+<h2>一份能自查的清单</h2>
+<ul><li>确认读了哪个配置：<code>mypy -v</code> 第一行，或者显式 <code>--config-file</code>。</li><li>确认检查范围：<code>checked N source files</code> 只数命令行点名的文件，不要拿它当覆盖率。</li><li>打开 <code>warn_unused_configs</code>，让拼错的 section 出声。</li><li>打开 <code>warn_unused_ignores</code>，把三年没用过的 ignore 挖出来。</li><li><code>follow_imports</code> 只在明确知道后果时改，<code>skip</code> 和 <code>silent</code> 不是同义词。</li><li><code>ignore_missing_imports</code> 按模块点名，不要全局开。</li><li><code>python_version</code> 显式写，别吃运行解释器的默认值。</li><li>ini 里的正则、路径，一律不加引号。</li></ul>
+<p>同一套「默认值静默改变行为」的问题，在这个博客里已经出现过好几次：<a href="https://yaohehe.github.io/2026-11-29-python-protocol-isinstance.html" class="internal-link">typing.Protocol 的运行时检查只查属性不查签名</a>，<a href="https://yaohehe.github.io/2026-11-26-dataclass-slots.html" class="internal-link">dataclass 的九个静默改写</a>，<a href="https://yaohehe.github.io/2026-11-25-encoding-python.html" class="internal-link">同一进程里有六处默认编码</a>。mypy 这一层只是把同一个母题搬到了静态检查上——它不改变程序行为，只改变「谁能看见问题」。</p>
+<p>本文的全部结论来自本机实测：mypy 2.4.1、CPython 3.13.14、Windows 11 10.0.26300，六个隔离仓库共 20 余组用例。官方口径取自 mypy 2.4.1 文档的<a href="https://mypy.readthedocs.io/en/stable/command_line.html" target="_blank" rel="nofollow sponsored">命令行页</a>与<a href="https://mypy.readthedocs.io/en/stable/config_file.html" target="_blank" rel="nofollow sponsored">配置文件页</a>，以及安装目录里的 <code>mypy/main.py</code>、<code>mypy/config_parser.py</code>、<code>mypy/checkexpr.py</code> 源码。版本与默认值可能随版本变化，接入前建议用 <code>mypy --version</code> 与 <code>mypy --help</code> 复核一遍。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
