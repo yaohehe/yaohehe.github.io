@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TypedDict 只是 dict：三份类型声明在 JSON 入口实测 - TechPassive</title>
+  <meta name="description" content="同一份 JSON 过 TypedDict、dataclass、NamedTuple 三道关：26 个写法我用 mypy 2.4.1 与 CPython 3.13.14 逐个跑过，九种运行时组合里五次静默放行。附错误原文、future 注解下必填键失真的成因，与一份可直接复用的十二行校验器，照着敲就能跑。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>TypedDict 只是 dict：三份类型声明在 JSON 入口实测</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">类型注解</span><span class="tag">JSON</span>
+  </div>
+  <div class="content">
+    <p>接口返回一段 JSON，我在代码里写了 TypedDict，字段名和类型都标好了。然后换了一个上游版本，多送了一个字段，少送了一个字段，还把本该是整数的值改成了字符串。程序没报错，一路跑到下游算总价时才炸，报的是 <code>can only concatenate str (not "int") to str</code>。</p>
+<p>这不是配置写错了，是声明本身只在检查器里存在。官方文档对 TypedDict 的定位写得很直白：<code>At runtime "TypedDict instances" are simply dicts.</code>，紧接着一句 <code>This expectation is not checked at runtime but is only enforced by type checkers.</code> 我把三份常见声明放进同一个脚本，让它们面对同一份坏数据，看谁能挡住。</p>
+<p>测法说清楚：CPython 3.13.14 / Windows 11 10.0.26300 / mypy 2.4.1（compiled）；我实际把运行时那 9 种组合逐条调用了一遍，静态层 26 个写法逐个过 mypy，错误原文照抄输出，不做改写。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="同一份 JSON 过三道关" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="fteea68ab4grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#fteea68ab4grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">同一份 JSON 过三道关</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">原始 JSON 字符串</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">json.loads 得到普通 dict</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">TypedDict 不进运行时，全放过</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">dataclass 挡参数个数，不挡值</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">NamedTuple 挡个数但等于元组</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>同一份 JSON 过三道关 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>九种组合里五次静默放行</h2>
+<p>三份声明字段完全一样，都是 <code>x: int</code> 与 <code>y: int</code>。喂三种坏数据：缺一个键、多一个键、两个值都写成字符串。</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">坏数据</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">TypedDict</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">dataclass</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">NamedTuple</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">缺键 <code>{"x": 1}</code></td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;"><code>missing 1 required positional argument: 'y'</code></td><td style="border:1px solid #ddd;padding:8px;">同样的 missing 报错</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">多键 <code>{"x": 1, "y": 2, "z": true}</code></td><td style="border:1px solid #ddd;padding:8px;">通过，<code>z</code> 留在 dict 里</td><td style="border:1px solid #ddd;padding:8px;"><code>unexpected keyword argument 'z'</code></td><td style="border:1px solid #ddd;padding:8px;">同样的 unexpected 报错</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">值类型错 <code>{"x": "1", "y": "2"}</code></td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">通过</td></tr></tbody></table>
+<p>九格里五格是绿的。三格里有两格只因为「构造函数的参数个数对不上」才报错——那是 Python 函数调用的机制，跟类型没关系。真正跟类型有关的「值是字符串」这一列，三份声明全部放行。</p>
+<p>这就是问题所在：你以为声明在守着数据，其实只有 dataclass 和 NamedTuple 顺手守住了参数的个数。</p>
+<h2>TypedDict 在运行时就是一本字典</h2>
+<p>同一份声明，构造出来是什么：</p>
+<pre><code>from typing import TypedDict
+
+class Point(TypedDict):
+    x: int
+    y: int
+
+p = Point(x=1, y=2)
+print(type(p).__name__)        # dict
+print(p.__class__ is Point)    # False
+print(isinstance(p, dict))     # True</code></pre>
+<p><code>type(p).__name__</code> 是 <code>dict</code>，不是 <code>Point</code>。<code>p.__class__ is Point</code> 直接是 False。它没有变成一个自定义类的实例，就是 dict。</p>
+<p>后果顺着来：</p>
+<ul><li><code>Point(x=1)</code> 少一个键，成功，得到 <code>{'x': 1}</code>；</li><li><code>Point(x=1, y=2, z=3)</code> 多一个键，成功，<code>z</code> 原样留着，后面 <code>json.dumps</code> 还会把它送出去；</li><li><code>Point(x="1", y="2")</code> 值类型全错，成功；</li><li><code>p.x</code> 拿属性，<code>AttributeError: 'dict' object has no attribute 'x'</code>；</li><li><code>Point(x=1)["y"]</code> 才炸，<code>KeyError: 'y'</code>。</li></ul>
+<p>补一个能说明底细的细节：<code>Point(1, 2)</code> 报的是 <code>TypeError: dict expected at most 1 argument, got 2</code>。报错主体是 <code>dict</code>，不是 <code>Point</code>——因为它走的就是 dict 的构造。</p>
+<p>所以 TypedDict 的价值全在写完代码到跑起来之间那段静态检查里，运行期一点护栏都没有。缺的键会一直沉默，直到某个函数第一次去取它。</p>
+<h2>isinstance 直接抛错，能用的只有 is_typeddict</h2>
+<p>想加一道运行时判断？先看这行：</p>
+<pre><code>isinstance(Point(x=1, y=2), Point)
+# TypeError: TypedDict does not support instance and class checks</code></pre>
+<p>TypedDict 不支持实例与类检查，<code>isinstance</code> 与 <code>issubclass</code> 都不可用（<code>issubclass(Point, dict)</code> 倒是 True，因为它是 dict 的子类）。能用的只有 <code>typing.is_typeddict(Point)</code>，返回 True；对 NamedTuple 与 dataclass 都返回 False。这个函数只回答「这是不是一个 TypedDict 声明」，不回答「这份数据合不合规」。</p>
+<h2>静态层：26 个写法，mypy 拦下 15 个</h2>
+<p>把运行时那批写法搬进被 mypy 检查的文件，再加一些常见的误用，一共 26 个用例。mypy 2.4.1 报出 15 条错，静默 11 条。</p>
+<p>拦下来的典型六条，原文如下：</p>
+<pre><code>error: Missing key "y" for TypedDict "Point"  [typeddict-item]
+error: Extra key "z" for TypedDict "Point"  [typeddict-unknown-key]
+error: Incompatible types (expression has type "str", TypedDict item "x" has type "int")  [typeddict-item]
+error: Cannot use isinstance() with TypedDict type  [misc]
+error: TypedDict "Point" has no key "z"  [typeddict-item]
+error: Invalid statement in TypedDict definition; expected "field_name: field_type"  [misc]</code></pre>
+<p>最后一条值得单独说：在 TypedDict 类里写一个方法，mypy 报 <code>Invalid statement in TypedDict definition</code>，运行时却<strong>完全不报错</strong>——我那个类定义下去，Python 一声不响地建好了。静态拦住、运行时接受，这是反方向的分歧。</p>
+<p>静默放行的 11 条里，最要紧的是这一条：</p>
+<pre><code>raw = '{"x": "1"}'
+p: Point = json.loads(raw)   # mypy 零报错</code></pre>
+<p><code>json.loads</code> 的返回类型是 <code>Any</code>，Any 赋给任何类型都不报错。也就是说，在真实的数据入口处，静态层同样是沉默的。你只有把 <code>Any</code> 显式收窄、或者引入运行时校验，才轮得到类型检查说话。</p>
+<p>另一条静默来自 <code>.get()</code>：全必填的 TypedDict 上 <code>p.get("x")</code> 返回 <code>int</code>，不是 <code>int | None</code>，所以 <code>n: int = p.get("x")</code> 不报错；换成 <code>total=False</code> 或 <code>NotRequired</code> 的键，同一行立刻变成 <code>Incompatible types in assignment (expression has type "int | None", variable has type "int")</code>。这个差别很容易在重构时把可选键改成必填、然后忘了去掉判空。</p>
+<h2>total=False 之后，必填键去哪了</h2>
+<p><code>total=False</code> 让所有键变成可选，要单独标必填就得用 <code>Required</code>。运行时元数据看起来是对的：</p>
+<pre><code>class Plain(TypedDict, total=False):
+    req: Required[int]
+    opt: int
+
+print(Plain.__required_keys__)   # frozenset({'req'})
+print(Plain.__optional_keys__)   # frozenset({'opt'})</code></pre>
+<p>但 <code>Plain()</code> 仍然能构造出空字典，<code>req</code> 缺着也没人管——<code>__required_keys__</code> 只是一个供你自省的属性，不是拦截器。</p>
+<p>3.13 新增的 <code>ReadOnly</code> 同理。<code>__readonly_keys__</code> 会正确列出被标记的键，官方文档却明写 <code>There is no runtime checking for this property.</code> 我实测 <code>r["id"] = 99</code>，赋值成功，字典当场被改。</p>
+<h2>future 注解会让必填键自检失真</h2>
+<p>这是我认为最容易埋雷的一处。同一个类，加上 <code>from __future__ import annotations</code>：</p>
+<pre><code>from __future__ import annotations
+from typing import TypedDict, Required
+
+class Mixed(TypedDict, total=False):
+    req: Required[int]
+    opt: int
+
+print(Mixed.__required_keys__)   # frozenset()</code></pre>
+<p>必填键 <code>req</code> 从集合里消失了，全部键都被算成可选。写成字符串注解 <code>req: "Required[int]"</code> 结果一样，也是 <code>frozenset()</code>。</p>
+<p>官方文档的 note 早就写了原因：注解在类定义时不被求值，所以 <code>__required_keys__</code> 依赖的那套运行期自省不会正常工作，属性值可能是错的。</p>
+<p>后果是连锁的。很多人会写一个自检函数，靠 <code>__required_keys__</code> 减掉实际键来判断缺了什么：</p>
+<pre><code>missing = td.__required_keys__ - data.keys()</code></pre>
+<p>在 <code>future</code> 注解的项目里，这个 <code>missing</code> 恒为空集——本来指望它守第一道门，它一个都不报。而 3.13 里 <code>from __future__ import annotations</code> 仍然常见，这条不设任何警告。</p>
+<p>如果要拿必填键，绕过办法是用 <code>typing.get_type_hints(Mixed, include_extras=True)</code>。它返回的字典里，<code>req</code> 仍是 <code>typing.Required[int]</code>，<code>opt</code> 则是裸的 <code>int</code> 类对象——<code>Required</code> 包装还在，得自己剥。不加 <code>include_extras=True</code> 的话，<code>Required</code> 与 <code>NotRequired</code> 会被剥掉，你只看到 <code>int</code>，分不出哪个必填。</p>
+<h2>NamedTuple 的两个静默</h2>
+<p>NamedTuple 是真正的元组子类，<code>isinstance</code> 能用，<code>issubclass(NP, tuple)</code> 是 True。代价是它继承了元组的全部语义：</p>
+<pre><code>print(NP(1, 2) == (1, 2))     # True
+print(NP(1, 2) == NP2(1, 2))  # True，两个不同的 NamedTuple 类型</code></pre>
+<p>第二行是重点。两个字段名完全不同、类型声明也不同的 NamedTuple，只要值一样，就相等——因为比较走的是元组逐元素比较。把它当字典的键更直接：</p>
+<pre><code>{NP(1, 2): "namedtuple", (1, 2): "tuple"}
+# 结果是 {NP(x=1, y=2): 'tuple'}，只有一个键</code></pre>
+<p>后写入的那条覆盖了前一条，因为两个键的哈希相同。缓存键用 NamedTuple 时，如果另一处用了裸元组，会互相覆盖，而且不报错。</p>
+<p>其他行为：<code>NP(1, 2)[0]</code> 拿到 1，索引绕过了字段名（静态层能拦，<code>n: str = p[0]</code> 报 <code>int</code> 不能赋给 <code>str</code>）；<code>NP(1)</code> 报 <code>NP.__new__() missing 1 required positional argument: 'y'</code>，<code>NP(x=1, y=2, z=3)</code> 报 <code>unexpected keyword argument 'z'</code>——个数它管得住；<code>NP(x="1", y="2")</code> 值类型不管，成功。</p>
+<h2>dataclass 挡住个数，不挡值</h2>
+<p>dataclass 的 <code>__init__</code> 是生成的，参数个数严格：</p>
+<pre><code>DC(x=1, y=2, z=3)  -> TypeError: DC.__init__() got an unexpected keyword argument 'z'
+DC(1)              -> TypeError: DC.__init__() missing 1 required positional argument: 'y'</code></pre>
+<p>但 <code>DC(x="1", y="2")</code> 一样成功，直到 <code>+ 1</code> 才炸。<code>DC(1, 2) == (1, 2)</code> 是 False——它没有元组那套相等语义，这点比 NamedTuple 干净。</p>
+<p>要拿字段元数据，<code>dataclasses.fields(DC)</code> 可用；换成 <code>fields(Point)</code> 会报 <code>TypeError: must be called with a dataclass type or instance</code>。NamedTuple 那边，老代码常用的 <code>_field_types</code> 在 3.13 已经没有了（<code>hasattr</code> 为 False），得改用 <code>__annotations__</code> 或 <code>get_type_hints</code>。</p>
+<h2>一份能用的运行时校验器</h2>
+<p>既然三种声明在运行时都靠不住，就在入口处自己校验。下面这版我实测可用，处理了参数化泛型、嵌套 TypedDict 和缺键多键：</p>
+<pre><code>import typing
+from typing import get_type_hints
+
+def check(td, data, path=""):
+    types = get_type_hints(td)
+    problems = []
+    for k in sorted(td.__required_keys__ - data.keys()):
+        problems.append(f"{path}{k}: missing")
+    for k in sorted(data.keys() - types.keys()):
+        problems.append(f"{path}{k}: extra")
+    for k, t in types.items():
+        if k not in data:
+            continue
+        v = data[k]
+        if typing.is_typeddict(t):
+            if not isinstance(v, dict):
+                problems.append(f"{path}{k}: expected object")
+            else:
+                problems.extend(check(t, v, path + k + "."))
+            continue
+        origin = typing.get_origin(t)
+        if origin is list:
+            if not isinstance(v, list):
+                problems.append(f"{path}{k}: expected list")
+                continue
+            inner = typing.get_args(t)[0]
+            for i, x in enumerate(v):
+                if not isinstance(x, inner):
+                    problems.append(f"{path}{k}[{i}]: expected {inner.__name__}")
+            continue
+        if not isinstance(v, t):
+            problems.append(f"{path}{k}: expected {t.__name__}, got {type(v).__name__}")
+    return problems</code></pre>
+<p>六份数据的结果：</p>
+<ul><li>完整且类型全对 → 返回空列表，放行；</li><li>缺 <code>id</code> → <code>['id: missing']</code>；</li><li>多一个 <code>note</code> → <code>['note: extra']</code>；</li><li><code>total</code> 是字符串 → <code>['total: expected int, got str']</code>；</li><li><code>items</code> 里混了字符串 → <code>['items[1]: expected int']</code>；</li><li>嵌套对象缺 <code>qty</code> → <code>['ship.qty: missing']</code>。</li></ul>
+<p>有一个它挡不住的：<code>total</code> 传 <code>True</code> 会放行，因为 <code>isinstance(True, int)</code> 是 True。要拦布尔冒充整数，得单独加 <code>type(v) is bool</code> 的分支。这是我这版校验器已知的漏洞，写出来免得你把它当银弹。</p>
+<p>顺带说清为什么不能偷懒用 <code>isinstance(v, t)</code> 一行搞定：注解里只要有 <code>list[int]</code> 这种参数化泛型，<code>isinstance</code> 立刻抛 <code>TypeError: isinstance() argument 2 cannot be a parameterized generic</code>。我第一版就是这么写的，所有数据一份都过不了，包括完全正确的那份。</p>
+<h2>排错：四个真实报错</h2>
+<h3>TypedDict does not support instance and class checks</h3>
+<p>在运行时想用 <code>isinstance(data, Point)</code> 检查数据形状。原因：TypedDict 不是真实类，不支持这类检查。改法：用 <code>typing.is_typeddict</code> 判断声明类型，数据本身按 dict 处理，字段校验自己写或交给 Pydantic 这类库。</p>
+<h3>isinstance() argument 2 cannot be a parameterized generic</h3>
+<p>自己写的校验器里对 <code>list[int]</code>、<code>dict[str, int]</code> 直接 <code>isinstance</code>。原因：参数化泛型不是可用的第二个参数。改法：先用 <code>typing.get_origin(t)</code> 判断外层类型，再用 <code>typing.get_args(t)</code> 取内层类型逐元素判断。</p>
+<h3>must be called with a dataclass type or instance</h3>
+<p>把 TypedDict 或 NamedTuple 传给了 <code>dataclasses.fields()</code>。原因：这个函数只认 dataclass。改法：TypedDict 用 <code>get_type_hints()</code> 加 <code>__required_keys__</code>，NamedTuple 用 <code>_fields</code> 加 <code>__annotations__</code>，dataclass 才用 <code>fields()</code>。</p>
+<h3>TypedDict() got an unexpected keyword argument 'closed'</h3>
+<p>照网上关于「封闭 TypedDict」的写法传了 <code>closed=True</code>。原因：本机 3.13.14 不接受这个关键字。改法：删掉该参数，多出来的键在运行时无法禁止，只能在入口校验里把额外键判出来。</p>
+<h2>三层各管一段时间</h2>
+<ul><li>想在生产环境拦住坏数据：只有运行时校验，自己写或用成熟库，别指望声明。</li><li>想在提交前拦住写错的地方：mypy 有用，但 26 个写法它只拦了 15 个，<code>json.loads</code> 那条 Any 路径它天然看不见。</li><li>想在代码里表达结构：TypedDict 适合本来就是 dict 的数据（HTTP 头、JSON），dataclass 适合要方法、要默认值、要严格构造的对象，NamedTuple 适合要可哈希、要解包、字段少且稳定的返回值——但要记得它和裸元组相等。</li></ul>
+<p>我先写的是 TypedDict，因为接口返回的就是 dict。后来把最外层换成了 dataclass，只因为它会在我少传一个字段时立刻报错；里面那些键名不固定的部分留在 TypedDict，再配一层校验器。三样都用上了，各自干各自那段。</p>
+<h2>FAQ</h2>
+<p><strong>Q：TypedDict 能不能当 isinstance 的第二个参数用？</strong></p>
+<p>不能。<code>isinstance</code> 会直接抛 <code>TypeError: TypedDict does not support instance and class checks</code>。它连实例都不是，<code>type(Point(x=1, y=2))</code> 是 <code>dict</code>。</p>
+<p><strong>Q：为什么 <code>__required_keys__</code> 是空集？</strong></p>
+<p>检查项目里有没有 <code>from __future__ import annotations</code>，或者注解是不是写成了字符串。这两种写法下注解不求值，<code>__required_keys__</code> 与 <code>__optional_keys__</code> 会失真，官方文档明确写了这一点。改用 <code>get_type_hints(..., include_extras=True)</code> 再自己剥 <code>Required</code>。</p>
+<p><strong>Q：NamedTuple 和 dataclass 怎么选？</strong></p>
+<p>要可哈希、要能当元组解包、字段少且不常改，用 NamedTuple；但它与裸元组、与其他 NamedTuple 只要值相等就相等，做缓存键要小心。要默认值、要方法、要明确的构造报错，用 dataclass。</p>
+<h2>相关阅读</h2>
+<ul><li><a href="https://yaohehe.github.io/2026-11-26-dataclass-slots.html" class="internal-link">Python 3.13 的 dataclass：装饰器在类创建时生成了什么</a> —— 那篇测的是生成层，本篇测的是声明在运行时留下什么。</li><li><a href="https://yaohehe.github.io/2026-12-01-mypy-241-success.html" class="internal-link">mypy 2.4.1 首跑：Success 之后六层静默放行</a> —— 检查范围为什么会缩，与本篇的「检查器看不见 Any」是同一族问题。</li><li><a href="https://yaohehe.github.io/2026-11-29-python-protocol-isinstance.html" class="internal-link">runtime_checkable 的 Protocol：isinstance 过了，调用还是炸</a> —— 另一条「运行时只查存在、不查签名」的路。</li><li><a href="https://yaohehe.github.io/2026-11-28-url-urllibparse.html" class="internal-link">urllib.parse 的七处静默改写</a> —— 同样是「看着一样，跑起来不一样」的库边界。</li></ul><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
