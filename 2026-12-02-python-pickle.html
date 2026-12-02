@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python pickle 对象图往返：七个静默改写让读回来的不是那一份 - TechPassive</title>
+  <meta name="description" content="pickle 的往返不是复制：__init__ 不执行、空状态被静默丢掉、类按名字找回所以改名即崩，缓存、多进程和消息队列都会踩到。我实际测试了 13 组用例，覆盖 3.14 起默认协议由 4 变 5 的版本边界、五个报错原文，以及一份能直接照抄的上线前检查表，全部命令在 CPython 3.13.14 上都能复跑。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>pickle 对象图往返：七个静默改写让读回来的不是那一份</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">pickle</span><span class="tag">序列化</span>
+  </div>
+  <div class="content">
+    <p>把一个实例 dumps 出去，再 loads 回来，字段都在、类型也对，看起来就是一次复制。我用它做过缓存、往多进程里传过对象、也往队列里塞过任务，直到有一次改了类名，线上所有缓存键集体失效，报的是一句看不懂的 <code>AttributeError</code>。</p>
+<p>那次之后我把 pickle 的往返拆开跑了十三组用例。结论不太好听：pickle 存下来的不是「这个东西」，而是「怎么把它重新造出来」的说明书。说明书里写的是类名、模块名和一堆属性值，读的人按图施工。只要图上任何一处和现场对不上，造出来的东西就不是你原来那个——而且大多数情况下它不报错。</p>
+<p>本文全部数字来自本机实跑：CPython 3.13.14 / Windows 11 10.0.26300 / 标准库 <code>pickle</code> 与 <code>pickletools</code>，没有第三方库、没有网络、没有凭据。凡是我没测到的，我会在文末的边界一节里明说。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="pickle 的一次往返里到底发生什么" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft60894a0egrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ft60894a0egrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">pickle 的一次往返里到底发生什么</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">先写 PROTO 与类所在的模块名</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">再把实例状态的字典写进同一条流</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">memo 让重复出现的对象只写一次</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">loads 用 new 造空壳，不调 init</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">状态回填进 dict，或交给 setstate</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">模块里找不到那个类名就抛错</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>pickle 的一次往返里到底发生什么 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>先看一组数字：往返之后哪些东西变了</h2>
+<p>七件事，每一件我都写了最小复现。左边是你以为的行为，右边是本机实测。</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">你以为</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">实际</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">有没有报错</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>__init__</code> 会再跑一次</td><td style="border:1px solid #ddd;padding:8px;">跑 0 次，<code>__setstate__</code> 跑 1 次</td><td style="border:1px solid #ddd;padding:8px;">没有</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">字段会被完整保留</td><td style="border:1px solid #ddd;padding:8px;"><code>__getstate__</code> 返回空字典时全丢</td><td style="border:1px solid #ddd;padding:8px;">没有</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">类改名后老数据还能读</td><td style="border:1px solid #ddd;padding:8px;"><code>AttributeError</code>，整个流作废</td><td style="border:1px solid #ddd;padding:8px;">有，但看不懂</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">局部函数可以序列化</td><td style="border:1px solid #ddd;padding:8px;"><code>AttributeError: Can't get local object</code></td><td style="border:1px solid #ddd;padding:8px;">有</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">字段改名会提示不兼容</td><td style="border:1px solid #ddd;padding:8px;">加载成功，取属性时才炸</td><td style="border:1px solid #ddd;padding:8px;">没有</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">同一个对象存两次占两份</td><td style="border:1px solid #ddd;padding:8px;">占一份，体积差 333 倍</td><td style="border:1px solid #ddd;padding:8px;">没有</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">嵌套两千层能正常读写</td><td style="border:1px solid #ddd;padding:8px;"><code>RecursionError</code></td><td style="border:1px solid #ddd;padding:8px;">有</td></tr></tbody></table>
+<p>七行里四行是「没有报错」。这四行才是真正花时间的部分，因为你要先相信出了问题，才可能去找。</p>
+<h2>一、默认协议在 3.13 是 4，在 3.14 变成 5</h2>
+<p>大多数人写 <code>pickle.dumps(obj)</code> 时不传 protocol。这时用的是 <code>DEFAULT_PROTOCOL</code>，它不等于 <code>HIGHEST_PROTOCOL</code>。</p>
+<p>本机实测：</p>
+<pre><code>import pickle, sys
+print(sys.version.split()[0])          # 3.13.14
+print(pickle.DEFAULT_PROTOCOL)         # 4
+print(pickle.HIGHEST_PROTOCOL)         # 5
+
+class P:
+    def __init__(self, x): self.x = x
+
+for proto in range(6):
+    print(proto, len(pickle.dumps(P(1), protocol=proto)))</code></pre>
+<p>输出是 <code>0 93 / 1 87 / 2 36 / 3 36 / 4 42 / 5 42</code>。不传参数拿到的 42 字节，就是协议 4 的产物，不是最高协议 5。</p>
+<p>再补一组大的。两千个字典的列表：</p>
+<pre><code>big = [{"id": i, "name": "item-%d" % i, "ok": True} for i in range(2000)]
+print({p: len(pickle.dumps(big, protocol=p)) for p in range(6)})</code></pre>
+<p><code>0: 92702 / 1: 77909 / 2: 71911 / 3: 71911 / 4: 50663 / 5: 50663</code>。协议 4 比协议 2 小 29.6%，这一档是实打实的。</p>
+<p>但「协议越高越小」在小对象上是错的。<code>{"x": 1}</code> 这种：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">协议</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">0</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">1</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">2</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">3</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">4</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">5</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">字节</td><td style="border:1px solid #ddd;padding:8px;">16</td><td style="border:1px solid #ddd;padding:8px;">15</td><td style="border:1px solid #ddd;padding:8px;">17</td><td style="border:1px solid #ddd;padding:8px;">17</td><td style="border:1px solid #ddd;padding:8px;">21</td><td style="border:1px solid #ddd;padding:8px;">21</td></tr></tbody></table>
+<p>协议 4 的 21 字节比协议 0 的 16 字节还大 31.2%。原因是协议 4 起每条流都加 FRAME 头，小对象付不起这笔固定开销。所以「升级协议省空间」这句话只在大对象上成立。</p>
+<p>真正的坑在版本边界上。3.13 的默认是 4，而官方 3.14 文档写得很清楚：</p>
+<blockquote>Changed in version 3.14: The default protocol is 5.</blockquote>
+<p>同一份代码，同一台机器上换个解释器版本，产出的字节流格式就变了。你写的是 <code>pickle.dumps(obj)</code>，实际决定格式的是运行它的那个解释器。协议 5 从 3.8 才有（文档原文 <code>Protocol version 5 was added in Python 3.8.</code>），所以升到 3.14 之后写出的缓存，3.7 及更早的进程一律读不了。</p>
+<p>我的做法是显式钉协议，一行的事：</p>
+<pre><code>PROTO = 4                      # 与线上最老的那台机器对齐
+blob = pickle.dumps(obj, protocol=PROTO)
+obj2 = pickle.loads(blob)      # loads 不需要也知道协议，流里自带</code></pre>
+<p><code>loads</code> 会自己读流里的 PROTO 指令，读端不用配对。所以协议只影响写端——这也是为什么这个变更容易被忽略：写的人和读的人常常不是同一台机器。</p>
+<h2>二、init 不执行，实例是先造壳再填肉</h2>
+<p>官方文档对这一点的措辞是 <code>its __init__() method is usually not invoked</code>，紧接着给了等价实现：先 <code>cls.__new__(cls)</code> 造一个空实例，再 <code>obj.__dict__.update(attributes)</code>。</p>
+<p>实测计数：</p>
+<pre><code>calls = {"init": 0, "setstate": 0}
+
+class C:
+    def __init__(self):
+        calls["init"] += 1
+        self.must = "set-by-init"
+    def __setstate__(self, st):
+        calls["setstate"] += 1
+        self.__dict__.update(st)
+
+c0 = C()                    # 这里 init 跑 1 次
+blob = pickle.dumps(c0)
+calls["init"] = 0
+c1 = pickle.loads(blob)
+print(calls)                # {'init': 0, 'setstate': 1}
+print(c1.must)              # set-by-init</code></pre>
+<p><code>must</code> 这个字段还在，但它是<strong>从字典里搬过来的</strong>，不是 <code>__init__</code> 算出来的。如果你的构造函数里有校验、有默认值推导、有连接池的建立，这些动作在反序列化时全部不会发生。</p>
+<p>后果最典型的是这两类：</p>
+<ul><li>构造函数里做校验的类（金额必须大于零、ID 必须符合格式），反序列化会绕过校验，把非法状态直接塞进来；</li><li>构造函数里建立不变量（比如两个字段必须一致），反序列化只填其中一个，另一个留空。</li></ul>
+<p>顺手测了 <code>copy</code> 模块，行为一致：<code>copy.copy</code> 与 <code>copy.deepcopy</code> 对同一个实例也都是 0 次 <code>__init__</code>。文档里那条提醒说得很直接——如果你的方法依赖某个内部不变量，请把它建在 <code>__new__</code> 里，因为 <code>__init__</code> 在反序列化时不会被调用。</p>
+<p>要守住不变量，就得自己接管 <code>__setstate__</code>：</p>
+<pre><code>class Account:
+    def __init__(self, balance=0):
+        if balance &lt; 0:
+            raise ValueError("balance must be non-negative")
+        self.balance = balance
+    def __setstate__(self, state):
+        if state.get("balance", 0) &lt; 0:
+            raise ValueError("corrupt payload: negative balance")
+        self.__dict__.update(state)</code></pre>
+<p>注意上面两处比较用的是小于号。写进代码块时必须写成实体形式，否则浏览器会把它当成标签开头，后面的文字整段消失——这本身也是个坑，我在别的文章里踩过。</p>
+<h2>三、getstate 返回空字典，状态就静默消失</h2>
+<p>这是七条里最难查的一条，因为它连异常都没有。</p>
+<p><code>__getstate__</code> 返回什么，pickle 就存什么。返回 <code>{}</code>，存的就是空。读回来的时候，标准库 <code>pickle.py</code> 里的 <code>load_build</code> 长这样：</p>
+<pre><code>def load_build(self):
+    stack = self.stack
+    state = stack.pop()
+    inst = stack[-1]
+    setstate = getattr(inst, "__setstate__", _NoValue)
+    if setstate is not _NoValue:
+        setstate(state)
+        return
+    slotstate = None
+    if isinstance(state, tuple) and len(state) == 2:
+        state, slotstate = state
+    if state:                 # 空字典走不进去
+        inst_dict = inst.__dict__
+        for k, v in state.items():
+            inst_dict[k] = v
+    if slotstate:
+        for k, v in slotstate.items():
+            setattr(inst, k, v)</code></pre>
+<p>关键就是 <code>if state:</code> 这一行。空字典是假值，整段回填被跳过，函数正常返回，调用方拿到一个什么都没设置的实例。</p>
+<p>实测：</p>
+<pre><code>class G:
+    def __init__(self):
+        self.a = 1
+        self.b = 2
+    def __getstate__(self):
+        return {}          # 或者 return (), return None
+
+g = pickle.loads(pickle.dumps(G()))
+print(g.__dict__)          # {}
+print(hasattr(g, "a"))     # False</code></pre>
+<p>没有警告，没有异常。<code>__dict__</code> 是空的，而你 dump 的时候它明明有两个键。</p>
+<p>这里有个容易搞错的细节：官方文档的 Note 写的是 <code>If __reduce__() returns a state with value None at pickling, the __setstate__() method will not be called upon unpickling.</code>——只针对 <code>None</code>。我另外测了「类里定义了 <code>__setstate__</code>、但 <code>__getstate__</code> 返回空字典」这一组，<code>__setstate__</code> <strong>照样被调用了一次</strong>（计数为 1），只是它收到的是空字典。所以：</p>
+<ul><li>没有 <code>__setstate__</code>：空状态静默跳过，什么都不回填；</li><li>有 <code>__setstate__</code>：会被调用，但传进去的是空字典，得你自己判断 <code>if not state: 用默认值</code>。</li></ul>
+<h2>四、类是按名字从模块里找回来的</h2>
+<p>这是改类名爆炸的根因。先看一眼字节流里的指令序列：</p>
+<pre><code>import pickletools
+class Z:
+    def __init__(self): self.k = 3
+
+blob = pickle.dumps(Z(), protocol=4)
+print([op.name for op, arg, pos in pickletools.genops(blob)])</code></pre>
+<p>开头是 <code>['PROTO', 'FRAME', 'SHORT_BINUNICODE', 'MEMOIZE', 'SHORT_BINUNICODE', 'MEMOIZE', 'STACK_GLOBAL', ...]</code>，结尾是 <code>['BUILD', 'STOP']</code>。那两个 <code>SHORT_BINUNICODE</code> 的内容是 <code>__main__</code> 和 <code>Z</code>——流里存的是「模块名 + 类名」，不是类的代码。</p>
+<p>于是反序列化时会做一次 <code>getattr(模块, 类名)</code>。找不到就报错，而且报错分三种形态：</p>
+<ul><li>类改了名，但模块还在：<code>AttributeError: Can't get attribute 'Thing' on &lt;module 'renamable' from '...renamable.py'&gt;</code></li><li>类的定义在 <code>__main__</code> 里，换个进程读：<code>AttributeError: Can't get attribute 'MainThing' on &lt;module '__main__' (...)&gt;</code></li><li>要存的是 lambda 或函数内部定义的函数：<code>AttributeError: Can't get local object 'outer.&lt;locals&gt;.inner'</code></li></ul>
+<p>第二种最隐蔽。你在一个脚本里 dumps，在另一个脚本里 loads，两边都叫 <code>__main__</code>，但那是两个不同的模块对象。本机实测的原文里，括号里那段是 <code>(&lt;class '_frozen_importlib.BuiltinImporter'&gt;)</code>，一眼看不出是模块不匹配。</p>
+<p>第三种我自己也踩过：把 <code>lambda</code> 塞进实例属性，dump 时报 <code>PicklingError: Can't pickle &lt;function &lt;lambda&gt; ...&gt;: attribute lookup &lt;lambda&gt; on __main__ failed</code>；塞一个闭包里定义的函数，报 <code>AttributeError: Can't get local object 'Holder.__init__.&lt;locals&gt;.&lt;lambda&gt;'</code>。</p>
+<p>第一种是可以优雅修的：留个别名。</p>
+<pre><code># models.py
+class UserRecordV2:
+    ...
+
+UserRecord = UserRecordV2       # 老字节流里的名字，指到新类</code></pre>
+<p>只要模块里还能 <code>getattr</code> 到旧名字，老的流就能读，读出来是 V2 的实例。这比写迁移脚本便宜得多，代价是模块顶部会长期挂着几行「历史包袱别删」的注释。</p>
+<h2>五、memo 既保住同一性，也让体积差 333 倍</h2>
+<p>同一条流里重复出现的对象只写一次，第二次写的是引用。这条机制同时管两件事：读回来还是同一个对象，以及体积。</p>
+<pre><code>shared = P(9)
+bag = [shared, shared, {"k": shared}]
+back = pickle.loads(pickle.dumps(bag))
+print(back[0] is back[1])          # True
+print(back[0] is back[2]["k"])     # True
+print(back[0] is shared)           # False，是新造的</code></pre>
+<p>三条都是 True/True/False。结构关系被保住了，但顶层是新对象——这也解释了为什么有时候你会觉得「明明只传了一个对象，内存里却有两份」：如果那个对象没有被同一个流包住，memo 就管不到。</p>
+<p>体积那头更直观。一千个元素，每个都是同样内容的一千字符字符串，但一个是同一个对象重复引用，一个是各自独立的字符串：</p>
+<pre><code>mk = lambda: chr(120) * 1000
+s = mk()
+dup = [s] * 1000
+uniq = [mk() for _ in range(1000)]
+print(len(pickle.dumps(dup, 4)))       # 3020
+print(len(pickle.dumps(uniq, 4)))      # 1006151</code></pre>
+<p>3,020 字节对 1,006,151 字节，差 333.2 倍，省下 99.7%。同一个内容，只因为对象身份不同，字节数差两个数量级。</p>
+<p>反过来说，这条也解释了为什么有些「优化过」的 <code>__getstate__</code> 会把体积搞大：一旦你在 <code>__getstate__</code> 里返回 <code>dict(self.__dict__)</code> 或者 <code>copy.deepcopy(...)</code>，共享关系就在那一刻断掉了，memo 认不出是同一个对象，后面每次出现都完整写一遍。</p>
+<h2>六、协议 5 的带外缓冲只认 PickleBuffer</h2>
+<p>协议 5 带来的最大能力是把大块数据挪出主字节流。官方描述是 <code>If buffer_callback is not None, then it can be called any number of times with a buffer view.</code>，注意被调用时传的是 buffer view。</p>
+<p>我第一版理解错了，以为传了 callback 就会分带：</p>
+<pre><code>bufs = []
+blob = pickle.dumps([b"y" * 4096], protocol=5, buffer_callback=bufs.append)
+print(len(bufs))          # 0
+print(len(blob))          # 4117，四 K 数据还在流里</code></pre>
+<p><code>bufs</code> 是 0。四 K 的 <code>bytes</code> 老老实实留在了流里。原因是 <code>bytes</code> 不会被包成 <code>PickleBuffer</code>，而回调只对 <code>PickleBuffer</code> 触发。</p>
+<p>正确的写法要自己包一层：</p>
+<pre><code>from pickle import PickleBuffer
+bufs = []
+blob = pickle.dumps([PickleBuffer(bytearray(b"y" * 4096))],
+                    protocol=5, buffer_callback=bufs.append)
+print(len(bufs))          # 1
+print(len(blob))          # 16，流里只有一个标记
+print(pickle.loads(blob, buffers=bufs)[0].raw())   # 4096 字节</code></pre>
+<p>流从 4,117 字节变成 16 字节，数据全在 <code>bufs</code> 里。这时候如果读端忘了传 <code>buffers</code>，报错是：</p>
+<p><code>UnpicklingError: pickle stream refers to out-of-band data but no *buffers* argument was given</code></p>
+<p>另外一条必须成对出现的机制是 persistent id。写端如果实现了 <code>persistent_id</code>，流里会出现 persistent id 指令；读端没有 <code>persistent_load</code>，报的是：</p>
+<p><code>UnpicklingError: A load persistent id instruction was encountered, but no persistent_load function was specified.</code></p>
+<p>这两个机制的共同点是：<strong>状态被拆到了流外面</strong>。流本身变成不自洽的，必须配着另一半才能读。凡是把 pickle 存进 Redis、存进文件、塞进队列的场景，这两种写法都会制造「文件在、数据没了」的故障。</p>
+<h2>七、老字节流遇上改过名的字段</h2>
+<p>这一类最像日常：类还是那个类，字段改了个名字。</p>
+<pre><code>class V1:
+    def __init__(self):
+        self.user_name = "ann"
+
+old = pickle.dumps(V1())
+
+class V2:
+    def __init__(self):
+        self.username = None
+
+v2 = pickle.loads(old)
+print(v2.__dict__)            # {'user_name': 'ann'}
+print(getattr(v2, "username", "missing"))   # missing</code></pre>
+<p>加载成功，一个字都没抱怨。<code>__dict__</code> 里躺着旧键 <code>user_name</code>，新代码读的是 <code>username</code>，读不到。如果下游用的是 <code>getattr(obj, "username", None)</code>，你会得到一个 None 一路传下去；如果是 <code>obj.username</code>，报的是一句和 pickle 毫无关系的 <code>AttributeError: 'V2' object has no attribute 'username'</code>。</p>
+<p>顺带一个同源的现象：<strong>类属性的默认值不进流</strong>。</p>
+<pre><code>class D:
+    limit = 10
+    def __init__(self): self.name = "x"
+
+d = D()
+blob = pickle.dumps(d)
+D.limit = 99
+d2 = pickle.loads(blob)
+print(d2.limit)               # 99
+print(sorted(d2.__dict__))    # ['name']</code></pre>
+<p>流里只有实例字典 <code>{'name': 'x'}</code>，没有 <code>limit</code>。读回来时 <code>d2.limit</code> 走的是类属性查找，拿到的是<strong>当前</strong>类上的 99。所以「读回来的对象和当时一模一样」这句话只在实例属性这一层成立，类那一层永远跟着当前代码走。</p>
+<p>稳妥的做法是给流加一个版本号，并且把「读不到」变成显式失败：</p>
+<pre><code>class V3:
+    _version = 3
+    def __setstate__(self, state):
+        if "user_name" in state and "username" not in state:
+            state["username"] = state.pop("user_name")
+        missing = {"username", "_version"} - set(state)
+        if missing:
+            raise ValueError("incompatible pickle: missing %s" % sorted(missing))
+        self.__dict__.update(state)</code></pre>
+<h2>八、报错形态不统一，认错会走弯路</h2>
+<p>同样的「读不出来」，报的异常可能是五种不同的东西。这张表是我这一轮实测的原文。</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">输入</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">异常类型</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">原文</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">空字节串</td><td style="border:1px solid #ddd;padding:8px;"><code>EOFError</code></td><td style="border:1px solid #ddd;padding:8px;"><code>Ran out of input</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">前三个字节</td><td style="border:1px solid #ddd;padding:8px;"><code>UnpicklingError</code></td><td style="border:1px solid #ddd;padding:8px;"><code>pickle data was truncated</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">随便一段文本</td><td style="border:1px solid #ddd;padding:8px;"><code>UnpicklingError</code></td><td style="border:1px solid #ddd;padding:8px;"><code>Memo value not found at index 101</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">用文本模式打开文件</td><td style="border:1px solid #ddd;padding:8px;"><code>UnicodeDecodeError</code></td><td style="border:1px solid #ddd;padding:8px;"><code>'utf-8' codec can't decode byte 0x80 in position 0</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">实例属性里有文件句柄</td><td style="border:1px solid #ddd;padding:8px;"><code>TypeError</code></td><td style="border:1px solid #ddd;padding:8px;"><code>cannot pickle 'BufferedReader' instances</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">两千层嵌套</td><td style="border:1px solid #ddd;padding:8px;"><code>RecursionError</code></td><td style="border:1px solid #ddd;padding:8px;"><code>maximum recursion depth exceeded while pickling an object</code></td></tr></tbody></table>
+<p>第四行值得单独说。<code>pickle.load</code> 必须传二进制模式的句柄，传了文本模式，你看到的是一句编码错误，和 pickle 一点关系都没有。我第一次遇到时去查了半小时编码问题。</p>
+<p>第六行的边界我也测了：五百层正常，两千层报错。这个阈值跟递归深度设置有关，不是 pickle 自己的常量，所以它随环境漂移——不要把它写死成某个数字。</p>
+<h2>排错：五个真实报错与修法</h2>
+<p>下面五条全部是我在本机跑出来的原文，不是从别处抄的「典型报错」。</p>
+<h3>Can't get attribute 'Thing' on module renamable</h3>
+<p>现象：类改名或移动模块后，读老数据整条流作废。</p>
+<p>原因：流里存的是模块名加类名，反序列化时按名字 <code>getattr</code>。</p>
+<p>修法：在模块里留旧名别名，一行搞定，老数据继续可读。</p>
+<pre><code>class UserRecordV2: ...
+UserRecord = UserRecordV2</code></pre>
+<h3>Can't get local object 'outer.locals.inner'</h3>
+<p>现象：<code>pickle.dumps</code> 一个闭包里的函数或 lambda 直接失败。</p>
+<p>原因：局部对象没有模块级名字，无法按名字找回。</p>
+<p>修法：把函数提到模块级，或者用 <code>__reduce__</code> 显式告诉 pickle 怎么重建。</p>
+<pre><code>class Doubler:
+    def __init__(self, n): self.n = n
+    def __reduce__(self):
+        return (Doubler, (self.n,))   # 用模块级的类重建自己</code></pre>
+<h3>A load persistent id instruction was encountered</h3>
+<p>现象：读端报这个，但流看起来是完整的。</p>
+<p>原因：写端用了 <code>persistent_id</code> 把对象换成了外部 ID，读端没给 <code>persistent_load</code>。</p>
+<p>修法：两端必须成对。要么读端实现 <code>persistent_load</code> 按 ID 取回对象，要么写端别用这个机制。</p>
+<h3>cannot pickle 'BufferedReader' instances</h3>
+<p>现象：只要实例上挂了一个打开的文件、socket 或锁，dump 就失败。</p>
+<p>原因：这些对象本身不可序列化，而默认的 <code>__getstate__</code> 会把整个 <code>__dict__</code> 交出去。</p>
+<p>修法：在 <code>__getstate__</code> 里把它们剔掉，读回来时再重建。</p>
+<pre><code>class Loader:
+    def __init__(self, path):
+        self.path = path
+        self.fh = open(path, "rb")
+    def __getstate__(self):
+        st = self.__dict__.copy()
+        st.pop("fh", None)          # 句柄不进流
+        return st
+    def __setstate__(self, st):
+        self.__dict__.update(st)
+        self.fh = open(self.path, "rb")   # 读回来自己重建</code></pre>
+<h3>pickle stream refers to out-of-band data</h3>
+<p>现象：协议 5 加 <code>buffer_callback</code> 写出的流，读端一读就报这个。</p>
+<p>原因：数据被搬到流外面了，读端没把 <code>buffers</code> 传进去。</p>
+<p>修法：读写两端一起改，<code>loads(blob, buffers=bufs)</code>。</p>
+<h2>上线前的六项检查</h2>
+<p>这六条我现在每加一个 pickle 落盘点就过一遍，都是能直接跑的。</p>
+<ul><li>协议固定：写端显式传 <code>protocol=</code>，别依赖解释器默认值。3.13 是 4，3.14 起是 5，默认值本身会变。</li><li>版本字段：payload 里塞一个 <code>_version</code>，<code>__setstate__</code> 里先查版本再回填。</li><li>不变量进场：凡是构造函数里有校验的类，<code>__setstate__</code> 里必须把同一套校验再走一遍。</li><li>句柄剥离：<code>__getstate__</code> 里剔掉文件、socket、锁、线程，读回来时重建。</li><li>端到端试读：不要只测 dump，拿真实的旧样本跑一次 loads，再取几个关键字段。</li><li>别信外部数据：官方文档的原话是 <code>The pickle module is not secure. Only unpickle data you trust.</code>，同一页还写着可以构造出 <code>execute arbitrary code during unpickling</code> 的数据。我用一个返回 <code>(benign, ("from-blob",))</code> 的 <code>__reduce__</code> 验证过——<code>loads</code> 时那个函数真的被执行了。所以从队列、从上传、从第三方接口来的字节，一律不能直接 loads。</li></ul>
+<p>检查脚本可以短到这样：</p>
+<pre><code>import pickle, pickletools, sys
+
+def audit(blob):
+    ops = [op.name for op, _a, _p in pickletools.genops(blob)]
+    print("protocol", ops[0], "| has GLOBAL", "STACK_GLOBAL" in ops,
+          "| size", len(blob))
+
+blob = pickle.dumps({"k": 1}, protocol=4)
+audit(blob)
+print("runtime default", pickle.DEFAULT_PROTOCOL, "highest", pickle.HIGHEST_PROTOCOL)</code></pre>
+<h2>FAQ</h2>
+<p><strong>Q：能不能直接把 pickle 存进 Redis 当缓存？</strong></p>
+<p>能，但要把三件事一起定下来：协议号写死、payload 里带版本字段、读的时候按版本分派。最要紧的是别让不同 Python 版本的进程读写同一个 key——3.13 写的是协议 4，3.14 起默认写协议 5，混着用迟早出问题。</p>
+<p><strong>Q：升级到 3.14 之后，我以前的缓存还能读吗？</strong></p>
+<p>能。协议号在流里，<code>loads</code> 自己会读，读端不需要配对。受影响的是<strong>写</strong>：3.14 起默认写出协议 5，而协议 5 是 3.8 才有的，3.7 及更早的进程读不了。如果线上还有老解释器，升级后第一件事是把 <code>protocol=</code> 显式钉回 4。</p>
+<p><strong>Q：<code>__getstate__</code> 返回了字典，字段还是丢了，为什么？</strong></p>
+<p>先看返回的是不是空字典。空字典是假值，标准库的 <code>load_build</code> 会跳过整段回填，不报错。其次看返回的字典里有没有那些字段——默认实现返回的是 <code>self.__dict__</code>，但如果你自己在里面挑了字段，漏掉的就不会进流。</p>
+<p><strong>Q：pickle 和 json 怎么选？</strong></p>
+<p>要跨语言、要人能读、要能验签，用 json。要保住对象图（共享引用、自定义类、<code>bytes</code>、元组键），只能 pickle。我给自己的规矩是：进程内或同构集群内传对象用 pickle，跨边界、跨语言、跨信任域一律 json 加校验。</p>
+<p><strong>Q：为什么同一个对象 dump 两次，字节完全一样？</strong></p>
+<p>因为默认不掺随机量，而且字典保持插入顺序。实测两次 <code>dumps</code> 的结果逐字节相同，<code>{"b": 1, "a": 2}</code> 读回来键序还是 <code>['b', 'a']</code>。这一点在算缓存键、做幂等判断时很有用——但前提是协议号也固定。</p>
+<h2>本文的边界</h2>
+<p>我只在一台 Windows 11、一个 CPython 3.13.14 上跑。没有测 3.14 的实际字节流（本机没有 3.14，默认协议由 4 变 5 这一条取自官方 3.14 文档的 <code>Changed in version 3.14</code> 原文与本地 3.13 的 <code>DEFAULT_PROTOCOL</code> 实测，两侧对照）。没有测 PyPy、没有测 C 实现的 <code>_pickle</code> 与纯 Python 实现之间的边界差异（本文的 <code>load_build</code> 源码引用自纯 Python 实现）。没有测大于内存的对象、没有测 <code>multiprocessing</code> 共享内存。这些都不影响上面七条的结论，但如果你要拿去做容量规划，得自己再跑一遍。</p>
+<h2>相关阅读</h2>
+<ul><li><a href="https://yaohehe.github.io/2026-11-13-python-import-8.html" class="internal-link">Python 模块导入语义：8 处「导进来的不是那个文件」</a> —— 本篇的第四节是它的下游：pickle 按名字找类，找的正是那套模块解析。</li><li><a href="https://yaohehe.github.io/2026-11-26-dataclass-slots.html" class="internal-link">Python 3.13 的 dataclass：装饰器在类创建时生成了什么</a> —— 如果你的类是 dataclass，<code>__getstate__</code> 的默认行为会跟着变。</li><li><a href="https://yaohehe.github.io/2026-10-28-python-json-json-orjson-msgspec.html" class="internal-link">json、orjson、msgspec 的九个默认值分歧</a> —— 换掉 pickle 之前，先看清文本序列化那边默认值也不老实。</li><li><a href="https://yaohehe.github.io/2026-10-29-python-314-tarfile-5.html" class="internal-link">tarfile 解压：五种「写到目录外」</a> —— 同样是「解析不可信字节」，那篇讲的是路径，这篇讲的是代码执行。</li></ul><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
