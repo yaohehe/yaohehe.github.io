@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>multipart 的 boundary：谁在决定请求体从哪断开 - TechPassive</title>
+  <meta name="description" content="一个上传接口返回 400、一个表单收到 0 个字段、一个文件只剩前半段，三个故障的根因都在这四个字节 CRLF 归谁。我把同一份请求体喂给 werkzeug、starlette 与标准库 email 解析器逐字节对拍，量出七处静默分歧，附五个真实报错原文与动手写代码前必须先定下来的四件事，全部可复现。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>multipart 的 boundary：同一份字节，三个解析器给出三个答案</h1>
+  <div class="post-tags">
+    <span class="tag">multipart</span><span class="tag">文件上传</span><span class="tag">HTTP</span>
+  </div>
+  <div class="content">
+    <p>你写了一个上传接口，测试机上一切正常，上线后收到三种完全不同的故障：Flask 那边 500，日志里是 <code>ValueError</code>；FastAPI 那边 200，但表单里一个字段都没有；还有一次文件传上来了，内容只有前半段，校验和却过了。</p>
+<p>三种现象，三个不同的框架，看起来毫无关系。它们其实是同一个问题的三种表现：<strong>这份请求体从哪一段算作「第一个字段的开始」，由谁说了算。</strong></p>
+<p><code>multipart/form-data</code> 是唯一一种「请求体自己描述自己的格式」的编码。它没有长度前缀，没有类型标签，只有一串分隔符。解析器从头到尾只做一件事：找分隔符，切开。找错一处，后面的全部错位。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="multipart 请求体从拼到切" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft210d53ffgrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft210d53ffgrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">multipart 请求体从拼到切</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">客户端挑一个 boundary 串</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">按 CRLF 拼出每个 part</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Content-Type 声明同一个串</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">服务端只认同一个串切分</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">切出来再解析 name 与 filename</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>multipart 请求体从拼到切 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#009688" role="img" aria-label="Fastapi" style="flex:none;"><path d="M12 .0387C5.3729.0384.0003 5.3931 0 11.9988c-.001 6.6066 5.372 11.9628 12 11.9625 6.628.0003 12.001-5.3559 12-11.9625-.0003-6.6057-5.3729-11.9604-12-11.96m-.829 5.4153h7.55l-7.5805 5.3284h5.1828L5.279 18.5436q2.9466-6.5444 5.892-13.0896"/></svg><span>Fastapi</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3BABC3" role="img" aria-label="Flask" style="flex:none;"><path d="M10.773 2.878c-.013 1.434.322 4.624.445 5.734l-8.558 3.83c-.56-.959-.98-2.304-1.237-3.38l-.06.027c-.205.09-.406.053-.494-.088l-.011-.018-.82-1.506c-.058-.105-.05-.252.024-.392a.78.78 0 0 1 .358-.331l9.824-4.207c.146-.064.299-.063.4.004.106.062.127.128.13.327Zm.68 7c.523 1.97.675 2.412.832 2.818l-7.263 3.7a19.35 19.35 0 0 1-1.81-2.83l8.24-3.689Zm12.432 8.786h.003c.283.402-.047.657-.153.698l-.947.37c.037.125.035.319-.217.414l-.736.287c-.229.09-.398-.059-.42-.2l-.025-.125c-4.427 1.784-7.94 1.685-10.696.647-1.981-.745-3.576-1.983-4.846-3.379l6.948-3.54c.721 1.431 1.586 2.454 2.509 3.178 2.086 1.638 4.415 1.712 5.793 1.563l-.047-.233c-.015-.077.007-.135.086-.165l.734-.288a.302.302 0 0 1 .342.086l.748-.288a.306.306 0 0 1 .341.086l.583.89Z"/></svg><span>Flask</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>请求体在 wire 上到底长什么样</h2>
+<p>先看一份最小的。一个字段名叫 <code>t</code>、值是 <code>abc</code> 加上一个换行，按规范拼出来是这 73 个字节：</p>
+<pre><code>--XBOUND\r\n
+Content-Disposition: form-data; name="t"\r\n
+\r\n
+abc\r\n
+\r\n
+--XBOUND--\r\n</code></pre>
+<p>拆开数一遍：</p>
+<ul><li><code>--XBOUND</code> 是分隔行，前面两个短横是 RFC 2046 规定的，不是你随便加的</li><li>分隔行必须自己带一个 CRLF 结尾</li><li>然后是这个 part 的头，<code>Content-Disposition</code> 必带，<code>name</code> 参数必带</li><li>一个空行（两个 CRLF）之后才是数据</li><li>数据结束，<strong>再来一个 CRLF</strong></li><li>然后是下一个 <code>--XBOUND</code>，或者结束行 <code>--XBOUND--</code></li></ul>
+<p>注意倒数第二行和倒数第三行：<strong><code>abc\r\n</code> 之后还有 <code>\r\n</code></strong>。这两个 CRLF 一个是数据里的，一个是分隔符的。这就是整套格式里最容易写错的一个字节对，第五节专门量它。</p>
+<p>如果值是空的呢？<code>\r\n\r\n</code> 之后直接跟 <code>\r\n--XBOUND--</code>，wire 上一个字节都没有。<strong>空值在字节层不存在，只存在于「头结束了、下一个分隔符还没到」这个位置关系里。</strong></p>
+<p>RFC 2046 §5.1.1 把边界定义写得很死：</p>
+<blockquote>The boundary delimiter line is then defined as a line consisting entirely of two hyphen characters ("-", decimal value 45) followed by the boundary parameter value from the Content-Type header field, optional linear whitespace, and a terminating CRLF.</blockquote>
+<p>也就是说分隔行是「两个短横 + boundary 值 + 可选空白 + CRLF」，而结束行是把最后的 CRLF 换成两个短横再加 CRLF。规范里还有一句常被忽略的：</p>
+<blockquote>Boundary delimiters must not appear within the encapsulated material, and must be no longer than 70 characters, not counting the two leading hyphens.</blockquote>
+<p>边界串不许出现在被封装的数据里，长度不超过 70 字符。这两条都是<strong>发送方的责任</strong>——接收方没有义务帮你检查。</p>
+<h2>第一道关：boundary 是客户端定的，服务端只能照读</h2>
+<p><code>boundary</code> 不是协议常量，是发送方随手挑的一个字符串，写在 <code>Content-Type</code> 里。接收方拿到什么就用什么切。</p>
+<p>问题出在「写在 Content-Type 里」这一步。HTTP 头参数的语法里，有些字符在裸写的时候会被截断。我用 werkzeug 的 <code>parse_options_header</code> 分别喂了四种写法，结果如下：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Content-Type 里的写法</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">解析出来的 boundary</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>boundary=gc0pJq0M:08jU534c0p</code></td><td style="border:1px solid #ddd;padding:8px;"><code>gc0pJq0M</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>boundary="gc0pJq0M:08jU534c0p"</code></td><td style="border:1px solid #ddd;padding:8px;"><code>gc0pJq0M:08jU534c0p</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>boundary=simple boundary</code></td><td style="border:1px solid #ddd;padding:8px;"><code>simple</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>boundary="simple boundary"</code></td><td style="border:1px solid #ddd;padding:8px;"><code>simple boundary</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>boundary=ab;cd</code></td><td style="border:1px solid #ddd;padding:8px;"><code>ab</code></td></tr></tbody></table>
+<p>加了引号就对，不加就被砍。三种被砍的写法<strong>全都不报错</strong>，解析器拿着一个更短的串去切请求体，切不中，然后错误在几层之外冒出来——通常是「字段缺失」或者「返回空表单」，跟你当初写那个 Content-Type 的地方隔了十几行代码。</p>
+<p>RFC 2046 对这个坑有明确警告：</p>
+<blockquote>WARNING TO IMPLEMENTORS: The grammar for parameters on the Content-type field is such that it is often necessary to enclose the boundary parameter values in quotes on the Content-type field.</blockquote>
+<p>所以判据很简单：<strong>如果你的代码手工拼 <code>Content-Type</code>，boundary 一律加引号。</strong> 用框架自动生成的，别看字符串，去看 <code>parse_options_header</code> 的返回值。</p>
+<p>缺参数的报错倒是清楚。starlette 直接抛 <code>MultiPartException: Missing boundary in multipart.</code>，一句话定位。相比之下 werkzeug 的 <code>parse_options_header('multipart/form-data')</code> 只是安静地返回一个空字典，什么时候炸取决于下一层。</p>
+<h2>第二道关：分隔符前面那个 CRLF，不属于数据</h2>
+<p>这是整套格式里最反直觉的一条。RFC 2046 §5.1.1 的 NOTE 原文：</p>
+<blockquote>The CRLF preceding the boundary delimiter line is conceptually attached to the boundary so that it is possible to have a part that does not end with a CRLF (line break). Body parts that must be considered to end with line breaks, therefore, must have two CRLFs preceding the boundary delimiter line, the first of which is part of the preceding body part, and the second of which is part of the encapsulation boundary.</blockquote>
+<p>翻译过来：分隔行前面的那个 CRLF 算分隔符的一部分，不算数据。所以<strong>想让数据以换行结尾，wire 上必须出现两个 CRLF</strong>。</p>
+<p>我实际跑了这两种拼法，值都是 <code>abc\r\n</code>，四个字节：</p>
+<ul><li>正确编码（两个 CRLF，73 字节）：werkzeug 读回 <code>'abc\r\n'</code>，starlette 读回 <code>'abc\r\n'</code>，<code>email</code> 解析器读回 <code>'abc\r\n'</code></li><li>只写一个 CRLF（71 字节）：三个解析器全都读回 <code>'abc'</code></li></ul>
+<p>差两个字节，少一行换行，<strong>没有任何一个解析器报警</strong>。如果你在做「按行解析上传的日志文件」或者「校验文件末尾是否有换行」，这里就是一个稳定的、每次都会复现的丢字节点。</p>
+<p>顺带一个更糟的：手写 <code>split(b'--' + boundary)</code> 的解析器，<strong>两种拼法都给 <code>'abc'</code></strong>。因为它先按分隔符切，再 <code>strip(b'\r\n')</code>，数据尾部本该保留的换行被当成填充吃掉了。这就是为什么「自己写个 20 行解析器」在 demo 上永远够用，在真实文件上永远差一点。</p>
+<h2>第三道关：name 和 filename 只转义三个字节</h2>
+<p>WHATWG 的 HTML 规范里，multipart 编码算法的转义规则只有一句，但每个字都要看：</p>
+<p>> For field names and filenames for file fields, the result of the encoding in the previous bullet point must be escaped by replacing any 0x0A (LF) bytes with the byte sequence <code>%0A</code>, 0x0D (CR) with <code>%0D</code> and 0x22 (") with <code>%22</code>. The user agent must not perform any other escapes.</p>
+<p>只转三个字节：LF、CR、双引号。<strong>别的都不转</strong>——反斜杠不转，非 ASCII 不转，百分号本身也不转。所以一个名字里带 <code>%</code> 的字段，浏览器发出去的还是 <code>%</code>，接收方无法区分「原本就有个百分号」和「这是转义序列的转义字符」。规范自己也知道这点，选择不管。</p>
+<p>那么合规编码的字段名，三个解析器读回来是什么？我造了一个名字叫 <code>a"b</code> 的字段，两种写法各发一次：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">写法</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">werkzeug 3.1.3</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">starlette 0.50.0</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">email 解析器</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">未转义 <code>name="a"b"</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a"b</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">合规转义 <code>name="a%22b"</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a"b</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a%22b</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a%22b</code></td></tr></tbody></table>
+<p>看第二行：<strong>浏览器按规范发的 <code>a%22b</code>，在 FastAPI 里读出来就是字面量 <code>a%22b</code>，不是 <code>a"b</code>。</strong> werkzeug 反而会做一次百分号解码，把它还原成 <code>a"b</code>。同一个字段名，两个主流框架给出两个不同的键，而两边都没报错。</p>
+<p>第一行更值得记：未转义的 <code>name="a"b"</code> 在 werkzeug 和 email 解析器里都截断成 <code>a</code>。<strong>一个手写的客户端（curl、脚本、老 SDK）不发转义，你的字段名就会在服务端被砍掉后半截。</strong></p>
+<p>再往下一步就是头注入。我在 name 里塞了一个 CRLF 和一个假头：</p>
+<pre><code>name="x\r\nX-Injected: 1"</code></pre>
+<p>四个解析器的答案：</p>
+<ul><li>werkzeug：键变成 <code>None</code>。字段还在 <code>request.form</code> 里，但你用 <code>'x'</code> 取是 <code>KeyError</code></li><li>starlette：键变成 <code>"x</code>，多一个前导引号</li><li>email 解析器：键是 <code>x</code>，注入的那个头被当普通头丢掉</li><li>手写 split：键是 <code>x</code></li></ul>
+<p>一份字节，四个键。<strong>这就是为什么不能拿「我本地能取到值」当作解析正确的证据。</strong></p>
+<h2>第四道关：同名出现多次，不许合并</h2>
+<p>RFC 7578 §5.2 只有一句，但它是硬约束：</p>
+<blockquote>Form parts with identical field names MUST NOT be coalesced.</blockquote>
+<p>多文件上传、复选框、多选下拉框，全靠这一条。同一份请求体里发三个同名 part，我实测：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">解析器</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">结果</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">werkzeug</td><td style="border:1px solid #ddd;padding:8px;"><code>getlist('k')</code> → <code>['1', '2', '3']</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">starlette</td><td style="border:1px solid #ddd;padding:8px;"><code>getlist('k')</code> → <code>['1', '2', '3']</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">email 解析器</td><td style="border:1px solid #ddd;padding:8px;">三个独立 part，各自完整</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">手写 split</td><td style="border:1px solid #ddd;padding:8px;"><code>['1', '2', '3']</code></td></tr></tbody></table>
+<p>看起来都对。坑在取值那一行：werkzeug 的 <code>MultiDict</code> 用 <code>form['k']</code> 只给第一个 <code>'1'</code>，<code>['1','2','3']</code> 得用 <code>getlist</code>。我在本机核过一遍：<code>m['k']</code> 是 <code>'1'</code>，<code>m.getlist('k')</code> 是 <code>['1','2','3']</code>。</p>
+<p>所以「用户勾了三个选项，我只收到一个」这类 bug，九成不是前端没发，是你的代码用了单值取值。</p>
+<h2>第五道关：没人替你删文件名里的路径</h2>
+<p>RFC 7578 §4.2 引用 RFC 2183 §2.3 的原文：</p>
+<blockquote>do not use the file name blindly, check and possibly change to match local file system conventions if applicable, and do not use directory path information that may be present.</blockquote>
+<p>规范把这件事交给接收方，不是解析器。我发了一个 <code>filename="../../etc/passwd"</code>：</p>
+<ul><li>werkzeug：原样保留 <code>../../etc/passwd</code></li><li>starlette：原样保留</li><li>email 解析器：原样保留</li><li>手写 split：干脆把 filename 丢了（只返回内容）</li></ul>
+<p>三个正经解析器都不清洗。你要是拿 <code>filename</code> 直接拼 <code>os.path.join(UPLOAD_DIR, filename)</code>，写到哪就看你运气了。</p>
+<p>werkzeug 提供了 <code>secure_filename()</code>，但它不是免费的：<code>secure_filename('../../etc/passwd')</code> 给 <code>'etc_passwd'</code>（路径去掉，斜杠变下划线），而 <code>secure_filename('报价单.pdf')</code> 给 <strong><code>'pdf'</code></strong>——中文名整段被剥掉，只剩扩展名。这个函数只保留 ASCII 字母数字和下划线连字符，非 ASCII 一律删。</p>
+<p>所以正确的做法不是「调个函数」，是<strong>自己生成存储名</strong>（UUID + 白名单扩展名），把原始文件名只当展示字段存进数据库。</p>
+<p>同一条线上还有另一个静默失败。用户在文件选择框里点了一下又清空，浏览器会发一个 <code>filename=""</code>、内容 0 字节的 part。实测：</p>
+<ul><li>werkzeug：<code>request.files['f']</code> 存在，<code>filename</code> 是 <code>''</code>，<code>read()</code> 是 <code>b''</code></li><li>starlette：<code>UploadFile.filename</code> 是 <code>''</code>，内容空</li><li>手写 split：字段值 <code>''</code></li></ul>
+<p>也就是说 <code>if 'f' in request.files</code> 会是 <code>True</code>。<strong>「没选文件」和「选了个空文件」在字段存在性上不可区分</strong>，只能靠 <code>filename == ''</code> 或 <code>len(content) == 0</code> 区分。少判这一条，你的接口就会接收一堆 0 字节文件。</p>
+<h2>第六道关：分隔符提前出现，四种坏法</h2>
+<p>只要文件内容里出现 <code>\r\n--</code> 加上你的 boundary，整个结构就断了。RFC 7578 §4.1 说得很清楚：</p>
+<blockquote>As noted in Section 5.1 of [RFC2046], the boundary delimiter MUST NOT appear inside any of the encapsulated parts, and it is often necessary to enclose the "boundary" parameter values in quotes in the Content-Type header field.</blockquote>
+<p>我造了一个内容为 <code>HEAD\r\n--XBOUND\r\nTAIL</code> 的文件，四个解析器给出四种坏法：</p>
+<ul><li>werkzeug：抛 <code>ValueError: Invalid form-data cannot parse beyond State.PART</code>，接口 500</li><li>starlette：抛 <code>MultipartParseError: Found invalid character 13 in header at 92</code>，接口 400</li><li>email 解析器：<strong>不抛异常</strong>，切成两个 part——第一个拿 <code>HEAD</code>，第二个没有 name、内容 <code>TAIL</code>，另外记一个 <code>MissingHeaderBodySeparatorDefect</code></li><li>手写 split：静默返回 <code>HEAD</code>，后半段直接消失</li></ul>
+<p>只有 email 解析器留了痕迹（defect 列表），前两个是硬失败，最后一个连失败都没有。这就是为什么 boundary 必须是随机串、必须够长：它不是给你看的，是给「数据里恰好出现这个串」这件事上保险的。</p>
+<p>顺带说一个反向的好消息。RFC 2046 写着「边界串比对只要前缀命中即可」：</p>
+<blockquote>NOTE TO IMPLEMENTORS: Boundary string comparisons must compare the boundary value with the beginning of each candidate line. An exact match of the entire candidate line is not required; it is sufficient that the boundary appear in its entirety following the CRLF.</blockquote>
+<p>按这句话字面读，数据里有一行 <code>XBOUNDARY-不是分隔符</code> 应该被当成分隔行——因为它以 <code>XBOUND</code> 开头。我实测了，<strong>三个正经解析器都没有这么做</strong>，全部把整段内容原样返回。原因在分隔行的定义里：boundary 之后只允许「可选线性空白」，<code>ARY-不是分隔符</code> 不是空白。所以那条 NOTE 说的是「按行首比对」，不是「前缀命中就算」。规范里相邻两段自相矛盾的措辞，实现方选了保守的那一边。</p>
+<h2>还有三处只在特定实现上才炸</h2>
+<h3>分隔行只用 LF</h3>
+<p>有人手写客户端时习惯写 <code>\n</code>。同一份请求体四次结果：</p>
+<ul><li>werkzeug：正常解析，拿到值</li><li>starlette：<code>MultipartParseError: Did not find CR at end of boundary (8)</code></li><li>email 解析器：正常解析</li><li>手写 split：返回<strong>空串</strong>，不是报错</li></ul>
+<p>两个收下、一个拒绝、一个给空。这就是「换个客户端就挂」和「换个框架就挂」同时成立的原因。</p>
+<h3>缺结束分隔符</h3>
+<p>客户端上传到一半断开，或者 body 被代理截断，最后那个 <code>--XBOUND--</code> 没了：</p>
+<ul><li>werkzeug：<code>ValueError: Invalid form-data cannot parse beyond State.DATA</code>，500</li><li>starlette：返回<strong>空表单</strong>，0 个字段，不抛异常</li><li>email 解析器：数据照常读出</li><li>手写 split：数据照常读出</li></ul>
+<p>FastAPI 这条最危险。用户点了上传、网络断了一下、你的接口返回 200 和一个空 dict，前端以为上传成功。</p>
+<h3>Content-Transfer-Encoding</h3>
+<p>RFC 7578 §4.7 已经明确弃用：</p>
+<blockquote>Senders SHOULD NOT generate any parts with a Content-Transfer-Encoding header field.</blockquote>
+<p>但老客户端还会发。我发了一个 <code>Content-Transfer-Encoding: base64</code>、内容 <code>aGVsbG8=</code> 的 part：</p>
+<ul><li>email 解析器：解开成 <code>hello</code></li><li>werkzeug / starlette / 手写 split：给字面量 <code>aGVsbG8=</code></li></ul>
+<p>同一份请求体，一边是五个字母，一边是八个字母加一个等号。谁都没错——三个 web 框架根本没实现 CTE 解码。</p>
+<h3>charset 参数</h3>
+<p>如果 <code>Content-Type</code> 上写了 <code>charset=gbk</code> 而数据其实是 UTF-8：</p>
+<ul><li>starlette：按 gbk 解，<code>你好</code> 变成 <code>浣犲ソ</code></li><li>werkzeug：忽略 charset 参数，还是 <code>你好</code></li></ul>
+<p>starlette 这段逻辑在 <code>formparsers.py</code> 里是显式的——读 <code>params.get(b"charset", "utf-8")</code>，所以 <code>charset</code> 写错就会静默乱码。<strong>如果你的表单来源不可控，别让这个参数从外部传进来。</strong></p>
+<h2>Troubleshooting：五个真实报错，和它们真正在说什么</h2>
+<p><strong>1. <code>413 Request Entity Too Large: The data value transmitted exceeds the capacity limit.</code></strong></p>
+<p>这是 werkzeug 的超限报错。问题在于 <code>max_form_memory_size</code>（单个字段内存上限）和 <code>max_form_parts</code>（part 数量上限）<strong>共用这一条消息</strong>。我把字段堆到 200 字节（限额 64），报它；把字段数堆到 5（限额 2），还是报它。从日志里看不出是哪一档拦的，只能自己把两个限额分开打日志。</p>
+<p><strong>2. <code>MultiPartException: Part exceeded maximum size of 0KB.</code></strong></p>
+<p>starlette 的限额报错。我设 <code>max_part_size=64</code>（字节），它说 <code>0KB</code>——消息里的数字是 <code>64 // 1024</code> 整除来的。限额配小了，报错反而告诉你 0KB，等于没告诉。</p>
+<p><strong>3. <code>MultiPartException: Too many fields. Maximum number of fields is 2.</code></strong></p>
+<p>这条倒是清楚，<code>max_fields</code> 触发时给真实数字。</p>
+<p><strong>4. <code>ValueError: Invalid form-data cannot parse beyond State.DATA</code></strong></p>
+<p>看着像解析器 bug，实际是请求体被截断（缺结束分隔符）。<code>State.DATA</code> 是 werkzeug 状态机的内部状态名，意思是「还在读数据，但流结束了」。查这个报错的方向永远是「body 有没有收全」，不是「解析器有没有问题」。</p>
+<p><strong>5. <code>MultiPartException: Missing boundary in multipart.</code></strong></p>
+<p><code>Content-Type</code> 里少了 <code>boundary</code> 参数。常见成因是手工拼头时把参数区整个丢了，或者反向代理把 <code>Content-Type</code> 重写成了裸 <code>multipart/form-data</code>。</p>
+<h2>动手写代码之前，先定这四件事</h2>
+<ul><li><strong>谁生成 boundary，谁验证它。</strong> 自己拼请求体时用随机串（16 字节十六进制足够），写完自检「这个串有没有出现在数据里」；自己收请求体时不要假设 boundary 合法，先 <code>parse_options_header</code> 再看返回值长度。</li><li><strong>空文件与缺字段分开判。</strong> 判据是 <code>filename</code> 为空、内容长度为 0 两个条件，不是字段存在性。</li><li><strong>文件名只当展示字段。</strong> 存储名自己生成，路径自己拼。<code>secure_filename</code> 会把中文名删空，它只能当第一道粗筛，不能当唯一防线。</li><li><strong>限额分三档配，错误消息自己重写。</strong> 字段内存、part 数量、单 part 大小是三件不同的事，框架给的合并报错不足以定位。</li></ul>
+<h2>本文的边界</h2>
+<ul><li>全部实测在 CPython 3.13.14 / Windows 11 10.0.26300 上完成，库版本：werkzeug 3.1.3、starlette 0.50.0、python-multipart 0.0.20、requests 2.31.0</li><li>解析器是直接喂字节对拍（werkzeug <code>MultiPartParser.parse</code>、starlette <code>MultiPartParser.parse</code>、<code>email.parser.BytesParser</code>），没有起真实 HTTP 服务，所以「框架在网关层做了什么」不在本次范围内</li><li>没有跑真实浏览器。WHATWG 的转义规则、RFC 2046 的边界定义一律按规范原文引用，未逐字节比对 Chrome / Firefox 的实际输出</li><li>大文件流式落盘、chunked 传输（无 <code>Content-Length</code>）、HTTP/2 下的行为未测</li><li>Node / Go / PHP 的解析器未测，本文结论只对上面列出的四个解析器成立</li><li><code>_charset_</code> 字段（RFC 7578 §4.6）本文未实测，只用规范原文说明其存在</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q：为什么 Postman 能传，我用代码就 415？</strong></p>
+<p>415 是「媒体类型不支持」，最常见的原因是 <code>Content-Type</code> 写了 <code>multipart/form-data</code> 但没带 <code>boundary</code> 参数，或者手工设了一个跟 body 里实际用的串不一样的 boundary。让运行时自己算这个头（比如 requests 里传 <code>files=</code> 而不是自己拼 body），比手写安全一个数量级。同一类「头写得出来、语义对不上」的问题，在 <a href="https://yaohehe.github.io/2026-11-17-http-cache-control-etag.html" class="internal-link">HTTP 缓存响应头那篇</a>里量过八处，可以对照看。</p>
+<p><strong>Q：中文文件名到底该不该百分号编码？</strong></p>
+<p>按 WHATWG 规范：不该。规范只说「用表单字符集编码成字节序列」，然后<strong>只</strong>转义 LF、CR、双引号三个字节，其余一律不动，所以中文名就是裸 UTF-8 字节。RFC 7578 §4.2 允许百分号编码（<code>MAY</code>），但同时明令禁止 <code>filename*</code>（RFC 5987 那套）。我实测裸 UTF-8 在 werkzeug、starlette、email 解析器里都能正确读回中文，所以推荐裸写；百分号编码读回来是字面量 <code>%E6%8A%A5...</code>，还要自己再解一次。这类「一次编码两次还原、还原口径还不统一」的坑，<a href="https://yaohehe.github.io/2026-11-28-url-urllibparse.html" class="internal-link">URL 往返那篇</a>有七个同类案例。</p>
+<p><strong>Q：为什么 <code>request.files</code> 里有文件，内容却是空的？</strong></p>
+<p>因为用户点开文件选择框又清空了，浏览器仍会发一个 <code>filename=""</code> 的 part。字段存在不等于有内容，必须查 <code>filename</code> 和内容长度。同一份请求里「一个值声明了却没生效」的形态，<a href="https://yaohehe.github.io/2026-11-27-cookie-set-cookie.html" class="internal-link">Cookie 作用域那篇</a>里的 <code>Secure</code> 属性是更典型的一例。</p>
+<p><strong>Q：multipart 和 <code>application/x-www-form-urlencoded</code> 该用哪个？</strong></p>
+<p>只传短文本、且内容里不会有换行或二进制的，用前者更省字节、日志更好看。要传文件、要传长文本、要传任意字符，一律 multipart。判断点不是「有没有文件」，是「值里会不会出现那个分隔符」——urlencoded 用 <code>&</code> 和 <code>=</code> 当分隔符，你的数据里有这两个字符就得转义；multipart 用一串随机 boundary，撞上的概率可以忽略。至于「一条记录到哪里算结束」这件事在另一个格式里的样子，<a href="https://yaohehe.github.io/2026-11-13-python-csv.html" class="internal-link">CSV 边界那篇</a>可以当对照。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
