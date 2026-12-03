@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Multipart Boundary: One Body, Three Answers - TechPassive</title>
+  <meta name="description" content="A 400 on upload, a 200 with an empty form, a file arriving half length: one CRLF decides all three. I tested the same bytes on three parsers and got seven splits.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>Multipart Boundary: Same Bytes, Three Parsers, Three Answers</h1>
+  <div class="post-tags">
+    <span class="tag">multipart</span><span class="tag">file-upload</span><span class="tag">http</span>
+  </div>
+  <div class="content">
+    <p>You ship an upload endpoint. It works on the test box. In production you get three unrelated-looking failures: Flask returns 500 with a <code>ValueError</code> in the log; FastAPI returns 200 with zero form fields; once the file arrives with only its first half, and the checksum still passes.</p>
+<p>Three symptoms, three frameworks, nothing obviously in common. They are one question wearing three costumes: <strong>where does this request body say the first field begins, and who gets to decide.</strong></p>
+<p><code>multipart/form-data</code> is the only common encoding where the body describes its own structure. There is no length prefix, no type tag — just a delimiter string. The parser does exactly one thing from start to finish: find the delimiter, cut. Get the first cut wrong and every field after it shifts.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="From assembly to split" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft87abc6e4grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft87abc6e4grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">From assembly to split</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Client picks a boundary string</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Assemble parts with CRLF lines</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Declare the same string in header</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Server splits on that one string</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Then parse name and filename</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>From assembly to split · diagram drawn from this article</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#009688" role="img" aria-label="Fastapi" style="flex:none;"><path d="M12 .0387C5.3729.0384.0003 5.3931 0 11.9988c-.001 6.6066 5.372 11.9628 12 11.9625 6.628.0003 12.001-5.3559 12-11.9625-.0003-6.6057-5.3729-11.9604-12-11.96m-.829 5.4153h7.55l-7.5805 5.3284h5.1828L5.279 18.5436q2.9466-6.5444 5.892-13.0896"/></svg><span>Fastapi</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3BABC3" role="img" aria-label="Flask" style="flex:none;"><path d="M10.773 2.878c-.013 1.434.322 4.624.445 5.734l-8.558 3.83c-.56-.959-.98-2.304-1.237-3.38l-.06.027c-.205.09-.406.053-.494-.088l-.011-.018-.82-1.506c-.058-.105-.05-.252.024-.392a.78.78 0 0 1 .358-.331l9.824-4.207c.146-.064.299-.063.4.004.106.062.127.128.13.327Zm.68 7c.523 1.97.675 2.412.832 2.818l-7.263 3.7a19.35 19.35 0 0 1-1.81-2.83l8.24-3.689Zm12.432 8.786h.003c.283.402-.047.657-.153.698l-.947.37c.037.125.035.319-.217.414l-.736.287c-.229.09-.398-.059-.42-.2l-.025-.125c-4.427 1.784-7.94 1.685-10.696.647-1.981-.745-3.576-1.983-4.846-3.379l6.948-3.54c.721 1.431 1.586 2.454 2.509 3.178 2.086 1.638 4.415 1.712 5.793 1.563l-.047-.233c-.015-.077.007-.135.086-.165l.734-.288a.302.302 0 0 1 .342.086l.748-.288a.306.306 0 0 1 .341.086l.583.89Z"/></svg><span>Flask</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">Technologies referenced · icons from Simple Icons (CC0)</figcaption></figure><h2>What the body actually looks like on the wire</h2>
+<p>Start with a minimal one. A single field named <code>t</code> whose value is <code>abc</code> followed by a newline comes out as these 73 bytes:</p>
+<pre><code>--XBOUND\r\n
+Content-Disposition: form-data; name="t"\r\n
+\r\n
+abc\r\n
+\r\n
+--XBOUND--\r\n</code></pre>
+<p>Counting it out:</p>
+<ul><li><code>--XBOUND</code> is the delimiter line; the two hyphens are mandated by RFC 2046, not decoration</li><li>the delimiter line carries its own trailing CRLF</li><li>then the part headers; <code>Content-Disposition</code> and its <code>name</code> parameter are both required</li><li>a blank line (two CRLFs), then the data</li><li>the data ends, <strong>and there is one more CRLF</strong></li><li>then either the next <code>--XBOUND</code> or the closing <code>--XBOUND--</code></li></ul>
+<p>Look at the last three lines: <strong>after <code>abc\r\n</code> there is another <code>\r\n</code>.</strong> One CRLF belongs to the data, one belongs to the delimiter. That pair is the single most miswritten byte sequence in the whole format, and the second section measures it.</p>
+<p>What about an empty value? After <code>\r\n\r\n</code> you go straight to <code>\r\n--XBOUND--</code>, and the wire carries zero bytes for that field. <strong>An empty value does not exist at the byte level; it exists only as the positional fact that the headers ended and the next delimiter has not arrived.</strong></p>
+<p>RFC 2046 §5.1.1 is precise about the boundary:</p>
+<blockquote>The boundary delimiter line is then defined as a line consisting entirely of two hyphen characters ("-", decimal value 45) followed by the boundary parameter value from the Content-Type header field, optional linear whitespace, and a terminating CRLF.</blockquote>
+<p>So a delimiter line is two hyphens, the boundary value, optional whitespace, CRLF; the closing line swaps the final CRLF for two more hyphens. One more sentence that gets skipped:</p>
+<blockquote>Boundary delimiters must not appear within the encapsulated material, and must be no longer than 70 characters, not counting the two leading hyphens.</blockquote>
+<p>The boundary must not appear inside the payload, and it is capped at 70 characters. Both are <strong>the sender's problem</strong> — the receiver has no obligation to check.</p>
+<h2>Gate one: the client picks the boundary, the server just reads it</h2>
+<p><code>boundary</code> is not a protocol constant. It is a string the sender made up and wrote into <code>Content-Type</code>. The receiver cuts on whatever it finds there.</p>
+<p>The trouble lives in the "wrote it into Content-Type" step. Header parameter grammar silently truncates some values when they are not quoted. I fed four spellings to werkzeug's <code>parse_options_header</code>:</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Spelling in Content-Type</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Boundary it produced</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>boundary=gc0pJq0M:08jU534c0p</code></td><td style="border:1px solid #ddd;padding:8px;"><code>gc0pJq0M</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>boundary="gc0pJq0M:08jU534c0p"</code></td><td style="border:1px solid #ddd;padding:8px;"><code>gc0pJq0M:08jU534c0p</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>boundary=simple boundary</code></td><td style="border:1px solid #ddd;padding:8px;"><code>simple</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>boundary="simple boundary"</code></td><td style="border:1px solid #ddd;padding:8px;"><code>simple boundary</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>boundary=ab;cd</code></td><td style="border:1px solid #ddd;padding:8px;"><code>ab</code></td></tr></tbody></table>
+<p>Quoted is correct; unquoted gets chopped. All three chopped cases <strong>raise nothing at all</strong> — the parser takes the shorter string, tries to cut, misses, and the error surfaces several layers away as "field missing" or "empty form", dozens of lines from the header you wrote.</p>
+<p>RFC 2046 warns about exactly this:</p>
+<blockquote>WARNING TO IMPLEMENTORS: The grammar for parameters on the Content-type field is such that it is often necessary to enclose the boundary parameter values in quotes on the Content-type field.</blockquote>
+<p>So the rule is short: <strong>if your code builds <code>Content-Type</code> by hand, always quote the boundary.</strong> If the framework builds it, do not eyeball the string — look at what <code>parse_options_header</code> returns.</p>
+<p>The missing-parameter case is friendlier. starlette raises <code>MultiPartException: Missing boundary in multipart.</code> — one line, one location. werkzeug's <code>parse_options_header('multipart/form-data')</code> just returns an empty dict and lets the next layer decide when to explode.</p>
+<h2>Gate two: the CRLF before a delimiter is not data</h2>
+<p>This is the least intuitive rule in the format. From the RFC 2046 §5.1.1 note:</p>
+<blockquote>The CRLF preceding the boundary delimiter line is conceptually attached to the boundary so that it is possible to have a part that does not end with a CRLF (line break). Body parts that must be considered to end with line breaks, therefore, must have two CRLFs preceding the boundary delimiter line, the first of which is part of the preceding body part, and the second of which is part of the encapsulation boundary.</blockquote>
+<p>Translated: the CRLF immediately before a delimiter belongs to the delimiter, not the data. So <strong>if you want data that ends in a newline, the wire must carry two CRLFs.</strong></p>
+<p>I tested both spellings with a value of <code>abc\r\n</code>:</p>
+<ul><li>correct (two CRLFs, 73 bytes): werkzeug returns <code>'abc\r\n'</code>, starlette returns <code>'abc\r\n'</code>, the <code>email</code> parser returns <code>'abc\r\n'</code></li><li>one CRLF only (71 bytes): all three return <code>'abc'</code></li></ul>
+<p>Two bytes, one lost line, <strong>and not a single parser complains.</strong> If you parse uploaded line-oriented logs, or verify that a file ends with a newline, this is a deterministic one-byte-per-record loss.</p>
+<p>Worse: a hand-rolled <code>split(b'--' + boundary)</code> parser returns <code>'abc'</code> for <strong>both</strong> spellings. It cuts on the delimiter and then strips <code>b'\r\n'</code>, so the trailing newline that was legitimately part of the data is treated as padding. This is why a twenty-line parser always passes the demo and always misses the last byte in production.</p>
+<h2>Gate three: name and filename escape exactly three bytes</h2>
+<p>The HTML Standard's multipart algorithm has one sentence on escaping, and every word matters:</p>
+<p>> For field names and filenames for file fields, the result of the encoding in the previous bullet point must be escaped by replacing any 0x0A (LF) bytes with the byte sequence <code>%0A</code>, 0x0D (CR) with <code>%0D</code> and 0x22 (") with <code>%22</code>. The user agent must not perform any other escapes.</p>
+<p>Three bytes only: LF, CR, and the double quote. <strong>Nothing else</strong> — no backslash escaping, no non-ASCII escaping, not even the percent sign itself. A field name containing <code>%</code> goes out as a bare <code>%</code>, and the receiver cannot tell a literal percent from the escape introducer. The spec knows and declines to care.</p>
+<p>So what do three parsers return for a spec-compliant name? I created a field literally named <code>a"b</code> and sent both spellings:</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Spelling</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">werkzeug 3.1.3</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">starlette 0.50.0</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">email parser</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">unescaped <code>name="a"b"</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a"b</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">compliant <code>name="a%22b"</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a"b</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a%22b</code></td><td style="border:1px solid #ddd;padding:8px;"><code>a%22b</code></td></tr></tbody></table>
+<p>Read the second row: <strong>what a browser sends per spec, <code>a%22b</code>, comes back out of FastAPI as the literal string <code>a%22b</code>, not <code>a"b</code>.</strong> werkzeug goes the other way and percent-decodes it back to <code>a"b</code>. Same field name, two mainstream frameworks, two different keys, no error on either side.</p>
+<p>The first row matters more. An unescaped <code>name="a"b"</code> is truncated to <code>a</code> in both werkzeug and the email parser. <strong>A hand-written client — curl, a shell script, an old SDK — that skips the escaping gets its field name cut in half on the server.</strong></p>
+<p>One step further is header injection. I put a CRLF and a fake header into the name:</p>
+<pre><code>name="x\r\nX-Injected: 1"</code></pre>
+<p>Four answers:</p>
+<ul><li>werkzeug: the key becomes <code>None</code>. The field is still in <code>request.form</code>, but <code>form['x']</code> raises <code>KeyError</code></li><li>starlette: the key becomes <code>"x</code>, with a leading quote</li><li>email parser: the key is <code>x</code>; the injected header is dropped as an ordinary header</li><li>hand-rolled split: the key is <code>x</code></li></ul>
+<p>One payload, four keys. <strong>That is why "it returns a value on my machine" is not evidence the parse was correct.</strong></p>
+<h2>Gate four: duplicate names must not be merged</h2>
+<p>RFC 7578 §5.2 is a single sentence and it is a hard constraint:</p>
+<blockquote>Form parts with identical field names MUST NOT be coalesced.</blockquote>
+<p>Multi-file uploads, checkbox groups, multi-selects — all of it depends on this. I sent three parts with the same name:</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Parser</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Result</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">werkzeug</td><td style="border:1px solid #ddd;padding:8px;"><code>getlist('k')</code> gives <code>['1', '2', '3']</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">starlette</td><td style="border:1px solid #ddd;padding:8px;"><code>getlist('k')</code> gives <code>['1', '2', '3']</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">email parser</td><td style="border:1px solid #ddd;padding:8px;">three separate parts, each intact</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">hand-rolled split</td><td style="border:1px solid #ddd;padding:8px;"><code>['1', '2', '3']</code></td></tr></tbody></table>
+<p>All correct — until you read the value. werkzeug's <code>MultiDict</code> returns only the first item from <code>form['k']</code>; you need <code>getlist</code> for all three. Verified locally: <code>m['k']</code> is <code>'1'</code>, <code>m.getlist('k')</code> is <code>['1','2','3']</code>.</p>
+<p>So "the user picked three options and I only got one" is almost never a frontend bug. It is a single-value lookup in your code.</p>
+<h2>Gate five: nobody strips the path out of your filename</h2>
+<p>RFC 7578 §4.2 quotes RFC 2183 §2.3:</p>
+<blockquote>do not use the file name blindly, check and possibly change to match local file system conventions if applicable, and do not use directory path information that may be present.</blockquote>
+<p>The spec places that duty on the receiver, not the parser. I sent <code>filename="../../etc/passwd"</code>:</p>
+<ul><li>werkzeug: preserved verbatim as <code>../../etc/passwd</code></li><li>starlette: preserved verbatim</li><li>email parser: preserved verbatim</li><li>hand-rolled split: drops the filename entirely and returns content only</li></ul>
+<p>None of the three real parsers sanitises. If you feed <code>filename</code> straight into <code>os.path.join(UPLOAD_DIR, filename)</code>, where the bytes land is a matter of luck.</p>
+<p>werkzeug ships <code>secure_filename()</code>, but it is not free: <code>secure_filename('../../etc/passwd')</code> yields <code>'etc_passwd'</code> (path gone, slashes to underscores), while <code>secure_filename('报价单.pdf')</code> yields <strong><code>'pdf'</code></strong> — the entire CJK name is stripped, leaving the extension. The function keeps ASCII alphanumerics, underscore and hyphen, and deletes everything else.</p>
+<p>So the correct move is not "call a helper". It is <strong>generate your own storage name</strong> (UUID plus a whitelisted extension) and keep the original filename as a display-only field in the database.</p>
+<p>There is a second silent failure on the same line. A user clicks the file picker and clears it; the browser still sends a part with <code>filename=""</code> and zero bytes. Measured:</p>
+<ul><li>werkzeug: <code>request.files['f']</code> exists, <code>filename</code> is <code>''</code>, <code>read()</code> is <code>b''</code></li><li>starlette: <code>UploadFile.filename</code> is <code>''</code>, content empty</li><li>hand-rolled split: value is <code>''</code></li></ul>
+<p>Which means <code>if 'f' in request.files</code> is <code>True</code>. <strong>"No file selected" and "an empty file selected" are indistinguishable by field presence.</strong> The only discriminators are <code>filename == ''</code> or a zero content length. Skip that check and your endpoint will happily accept a pile of zero-byte files.</p>
+<h2>Gate six: a delimiter inside the data, four ways to break</h2>
+<p>If the file content contains <code>\r\n--</code> plus your boundary, the structure is gone. RFC 7578 §4.1:</p>
+<blockquote>As noted in Section 5.1 of [RFC2046], the boundary delimiter MUST NOT appear inside any of the encapsulated parts, and it is often necessary to enclose the "boundary" parameter values in quotes in the Content-Type header field.</blockquote>
+<p>I uploaded a file whose content is <code>HEAD\r\n--XBOUND\r\nTAIL</code> and got four different failures:</p>
+<ul><li>werkzeug: <code>ValueError: Invalid form-data cannot parse beyond State.PART</code>, endpoint returns 500</li><li>starlette: <code>MultipartParseError: Found invalid character 13 in header at 92</code>, endpoint returns 400</li><li>email parser: <strong>raises nothing</strong>, splits into two parts — the first holds <code>HEAD</code>, the second has no name and holds <code>TAIL</code>, plus a <code>MissingHeaderBodySeparatorDefect</code> recorded</li><li>hand-rolled split: silently returns <code>HEAD</code>; the second half vanishes</li></ul>
+<p>Only the email parser leaves a trace in its defect list. Two fail hard, one fails without failing. This is why the boundary must be random and long: it is not there for readability, it is insurance against the data containing it.</p>
+<p>There is a counterexample worth recording. RFC 2046 also says boundary comparison is prefix-based:</p>
+<blockquote>NOTE TO IMPLEMENTORS: Boundary string comparisons must compare the boundary value with the beginning of each candidate line. An exact match of the entire candidate line is not required; it is sufficient that the boundary appear in its entirety following the CRLF.</blockquote>
+<p>Read literally, a data line reading <code>XBOUNDARY-not-a-delimiter</code> should be treated as a delimiter, since it starts with <code>XBOUND</code>. I tested it: <strong>not one of the three real parsers does that.</strong> All three return the whole value intact. The reason sits in the delimiter definition — after the boundary only optional linear whitespace is allowed, and <code>ARY-not-a-delimiter</code> is not whitespace. So the note means "compare at line start", not "prefix hit wins". Where two adjacent paragraphs of the spec contradict, the implementations picked the conservative reading.</p>
+<h2>Three more that only bite on specific stacks</h2>
+<h3>LF-only delimiter lines</h3>
+<p>Hand-written clients often emit <code>\n</code>. Same body, four results:</p>
+<ul><li>werkzeug: parses normally, value returned</li><li>starlette: <code>MultipartParseError: Did not find CR at end of boundary (8)</code></li><li>email parser: parses normally</li><li>hand-rolled split: returns an <strong>empty string</strong>, no exception</li></ul>
+<p>Two accept, one rejects, one hands back nothing. This is how "it breaks when I switch clients" and "it breaks when I switch frameworks" are both true at once.</p>
+<h3>Missing closing delimiter</h3>
+<p>The client disconnects halfway, or a proxy truncates the body, and the final <code>--XBOUND--</code> is gone:</p>
+<ul><li>werkzeug: <code>ValueError: Invalid form-data cannot parse beyond State.DATA</code>, 500</li><li>starlette: returns an <strong>empty form</strong>, zero fields, no exception</li><li>email parser: data returned normally</li><li>hand-rolled split: data returned normally</li></ul>
+<p>The FastAPI path is the dangerous one. The user hits upload, the network blips, your endpoint returns 200 and an empty dict, and the frontend believes it succeeded.</p>
+<h3>Content-Transfer-Encoding</h3>
+<p>RFC 7578 §4.7 deprecates it outright:</p>
+<blockquote>Senders SHOULD NOT generate any parts with a Content-Transfer-Encoding header field.</blockquote>
+<p>Old clients still send it. I sent a part with <code>Content-Transfer-Encoding: base64</code> and the body <code>aGVsbG8=</code>:</p>
+<ul><li>email parser: decodes to <code>hello</code></li><li>werkzeug, starlette, hand-rolled split: return the literal <code>aGVsbG8=</code></li></ul>
+<p>Same request, five letters on one side and eight characters plus a padding sign on the other. Nobody is wrong — the three web frameworks simply never implemented CTE decoding.</p>
+<h3>The charset parameter</h3>
+<p>If <code>Content-Type</code> says <code>charset=gbk</code> and the data is actually UTF-8:</p>
+<ul><li>starlette: decodes as gbk and turns <code>你好</code> into <code>浣犲ソ</code></li><li>werkzeug: ignores the charset parameter and still returns <code>你好</code></li></ul>
+<p>starlette's logic in <code>formparsers.py</code> is explicit — it reads <code>params.get(b"charset", "utf-8")</code> — so a wrong <code>charset</code> means silent mojibake. <strong>If your form input is not trusted, do not let that parameter arrive from outside.</strong></p>
+<h2>Troubleshooting: five real errors and what they actually say</h2>
+<p><strong>1. <code>413 Request Entity Too Large: The data value transmitted exceeds the capacity limit.</code></strong></p>
+<p>werkzeug's limit error. The problem: <code>max_form_memory_size</code> (per-field memory) and <code>max_form_parts</code> (part count) <strong>share this one message.</strong> Two hundred bytes against a 64-byte limit raises it; five fields against a limit of two raises the same thing. From the log you cannot tell which limit tripped, so log the two limits separately.</p>
+<p><strong>2. <code>MultiPartException: Part exceeded maximum size of 0KB.</code></strong></p>
+<p>starlette's limit error. I set <code>max_part_size=64</code> bytes and it reported <code>0KB</code> — the number in the message is <code>64 // 1024</code>. Configure a small limit and the error tells you zero, which tells you nothing.</p>
+<p><strong>3. <code>MultiPartException: Too many fields. Maximum number of fields is 2.</code></strong></p>
+<p>This one is honest: <code>max_fields</code> reports the real number.</p>
+<p><strong>4. <code>ValueError: Invalid form-data cannot parse beyond State.DATA</code></strong></p>
+<p>Looks like a parser bug; it is a truncated body (missing closing delimiter). <code>State.DATA</code> is an internal state name meaning "still reading data, but the stream ended". The investigation direction is always "did the body arrive in full", never "is the parser broken".</p>
+<p><strong>5. <code>MultiPartException: Missing boundary in multipart.</code></strong></p>
+<p>The <code>Content-Type</code> lost its <code>boundary</code> parameter. Usually a hand-built header that dropped the parameter block, or a reverse proxy rewriting <code>Content-Type</code> down to bare <code>multipart/form-data</code>.</p>
+<h2>Four calls to make before you write the handler</h2>
+<ul><li><strong>Decide who generates the boundary and who validates it.</strong> Building a body: use a random string (16 hex bytes is plenty) and check afterwards that it does not occur in the payload. Receiving one: never assume the boundary is well formed — run <code>parse_options_header</code> and look at the length of what comes back.</li><li><strong>Treat "empty file" and "missing field" separately.</strong> The discriminators are an empty <code>filename</code> and a zero content length, not field presence.</li><li><strong>Keep the filename as a display field only.</strong> Generate the storage name yourself and build the path yourself. <code>secure_filename</code> deletes CJK names down to the extension; it is a first sieve, not a defence.</li><li><strong>Configure three separate limits and rewrite the messages.</strong> Field memory, part count, and per-part size are three different things, and the framework's merged error is not enough to tell them apart.</li></ul>
+<h2>Scope and limits</h2>
+<ul><li>All measurements were taken on CPython 3.13.14 / Windows 11 build 26300, with werkzeug 3.1.3, starlette 0.50.0, python-multipart 0.0.20 and requests 2.31.0</li><li>Parsers were driven by feeding bytes directly (werkzeug <code>MultiPartParser.parse</code>, starlette <code>MultiPartParser.parse</code>, <code>email.parser.BytesParser</code>); no real HTTP server was started, so anything a framework does at the gateway layer is out of scope</li><li>No real browser was run. The WHATWG escaping rule and the RFC 2046 boundary definition are quoted from the specs; I did not byte-compare what Chrome or Firefox actually emit</li><li>Large-file streaming to disk, chunked transfer without <code>Content-Length</code>, and HTTP/2 behaviour were not tested</li><li>Node, Go and PHP parsers were not tested; the conclusions hold only for the four parsers listed above</li><li>The <code>_charset_</code> field (RFC 7578 §4.6) was not measured here; it is mentioned from the spec text only</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q: Why does Postman upload fine while my code gets 415?</strong></p>
+<p>415 means unsupported media type, and the usual cause is a <code>Content-Type</code> of <code>multipart/form-data</code> with no <code>boundary</code> parameter — or a hand-set boundary that does not match the string the body actually uses. Let the runtime compute the header (pass <code>files=</code> in requests rather than assembling the body) and you remove a whole class of this. The same shape of bug — a header that is syntactically fine and semantically wrong — was measured eight times over in <a href="https://yaohehe.github.io/2026-11-17-http-cache-control-and-etag-eight-silent-defaults-en.html" class="internal-link">the HTTP cache header piece</a>.</p>
+<p><strong>Q: Should a CJK filename be percent-encoded or not?</strong></p>
+<p>Per WHATWG, no. The spec says to encode the name with the form charset and then escape <strong>only</strong> LF, CR and the double quote; everything else stays untouched, so a CJK name goes out as raw UTF-8 bytes. RFC 7578 §4.2 permits percent-encoding (<code>MAY</code>) while explicitly forbidding <code>filename*</code> (the RFC 5987 mechanism). I measured raw UTF-8 round-tripping correctly through werkzeug, starlette and the email parser, so send it raw; percent-encoded input comes back as the literal <code>%E6%8A%A5...</code> and you have to decode it a second time yourself. That "encoded once, restored twice, with two different restore rules" pattern has seven worked examples in <a href="https://yaohehe.github.io/2026-11-28-seven-silent-url-rewrites-in-urllibparse-en.html" class="internal-link">the URL round-trip piece</a>.</p>
+<p><strong>Q: Why is there a file in <code>request.files</code> with no content?</strong></p>
+<p>The user opened the picker and cleared it, and the browser still sends a part with <code>filename=""</code>. Presence is not content; check the filename and the length. For a value that is declared and then never takes effect, the <code>Secure</code> attribute in <a href="https://yaohehe.github.io/2026-11-27-cookie-scope-six-gates-a-set-cookie-has-to-pass-en.html" class="internal-link">the cookie scope piece</a> is an even cleaner example.</p>
+<p><strong>Q: Should I use multipart or <code>application/x-www-form-urlencoded</code>?</strong></p>
+<p>For short text that will never contain newlines or binary, urlencoded is smaller and reads better in logs. For files, long text, or arbitrary characters, always multipart. The deciding question is not "is there a file" but "can the value contain the delimiter" — urlencoded uses <code>&</code> and <code>=</code>, so any such character in your data needs escaping; multipart uses a random boundary, and a collision is negligible. For how "where does one record end" looks in a different format, <a href="https://yaohehe.github.io/2026-11-13-python-csv-8-boundaries-that-silently-move-your-da-en.html" class="internal-link">the CSV boundary piece</a> is a useful contrast.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
