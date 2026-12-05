@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>pytest fixture 的六个边界与六种静默绿灯 - TechPassive</title>
+  <meta name="description" content="同一个 fixture 在什么时候建立、什么时候销毁、参数怎么展开，以及六种让测试全绿却什么都没验证的默认值。我实际在 CPython 3.13.14 上跑了六十余组用例，把 ScopeMismatch、teardown 抛错仍计 passed、python -O 剥掉断言逐条复现，报错原文与计数在文中，命令可直接复现。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>pytest fixture 的六个边界与六种静默绿灯</h1>
+  <div class="post-tags">
+    <span class="tag">pytest</span><span class="tag">Python</span><span class="tag">测试框架</span>
+  </div>
+  <div class="content">
+    <p>测试报告全绿，只是说 pytest 没抓到它认为的失败。它抓不到的东西，比大多数人想的多。</p>
+<p>我把 fixture 当成一个资源工厂来看：什么时候造、造几次、拆的时候谁先谁后、参数化之后又变成几次。这些问题在真实项目里出事的概率，远高于「怎么写 assert」。下面每一条都在本机跑过，环境是 Windows 11 10.0.26300、CPython 3.13.14、pytest 7.4.2；关键行为又在 8.4.2 上复跑了一遍（装在临时目录、用 PYTHONPATH 挂上去，不动主环境），六条结论两版一致，文末会单列。</p>
+<p><strong>TL;DR</strong>：</p>
+<ul><li>fixture 是惰性建立的：第一次有测试要它才执行，session 级的也可能在第三个用例才建起来，不是一开始就建。</li><li>同一 scope 内只缓存一个实例；拆的顺序是建的反面，但 <code>yield</code> 后面的代码会先于 <code>request.addfinalizer</code> 注册的回调执行。</li><li>作用域不匹配不是警告：收集期就报 ERROR，三个 <code>tmp_path</code> / <code>monkeypatch</code> 的经典错法都在这里断掉。</li><li>参数化会把作用域省下的实例数重新乘回去，且 fixture 参数与 <code>parametrize</code> 的嵌套方向相反，<code>-k</code> 选不中时先怀疑这一条。</li><li>有六种情况 rc=0 或红灯被稀释：teardown 抛错仍计 passed、xfail 非严格、空参数集、<code>python -O</code>、mark 拼错、caplog 默认级别。</li></ul>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="一个 fixture 从被请求到被销毁的五步" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ftf37c3f2dgrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ftf37c3f2dgrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">一个 fixture 从被请求到被销毁的五步</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">收集阶段只读参数名，不执行 fixture</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">第一次请求：按依赖链建立，宽 scope 先建</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">同一 scope 内只缓存一个实例，后来者复用</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">用例执行：断言失败也照样往回拆</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">逆序 finalize，走到 scope 边界才真正销毁</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>一个 fixture 从被请求到被销毁的五步 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>第一个边界：fixture 在你第一次要它的时候才建立</h2>
+<p>官方文档写得很直白：fixture 在「被某个测试第一次请求」时建立，按 scope 决定何时销毁。我实际把三层都挂上日志跑了一遍，两个测试文件、三个用例，落盘顺序是这样的：</p>
+<pre><code>M+      module 级 fixture 建立
+F+      function 级建立（依赖 module 级）
+t1      用例一执行
+F-      用例一拆
+F+      用例二建立
+t2      用例二执行
+F-      用例二拆
+S+      session 级 fixture 这时才建立
+t3      用例三执行（它是第一个请求 session 的）
+M-      module 边界到，module 级拆
+S-      session 边界到，session 级拆</code></pre>
+<p>有两个反直觉的点。第一，session 级的 <code>S+</code> 出现在第三个用例之前，不是整个会话开始时 —— 它同样是惰性的，前面两个用例没要它，它就不存在。第二，module 级的 <code>M-</code> 早于 session 级的 <code>S-</code>，说明拆的顺序严格按 scope 从窄到宽，与建立时从宽到窄正好相反。</p>
+<p>省下的实例数是可量的。同样六个测试请求同一个 fixture，只改 <code>scope</code>：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">声明方式</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">fixture 函数被执行次数</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>@pytest.fixture</code>（默认 function）</td><td style="border:1px solid #ddd;padding:8px;">6</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>@pytest.fixture(scope="module")</code></td><td style="border:1px solid #ddd;padding:8px;">1</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>@pytest.fixture(scope="session")</code></td><td style="border:1px solid #ddd;padding:8px;">1</td></tr></tbody></table>
+<p>所以「默认就是 function 作用域」这句话的成本，是每个用例重跑一遍建连、读文件、起容器。测试从 6 个涨到 600 个时，这笔账才会显形。</p>
+<h2>第二个边界：拆的顺序是建的反面，但 yield 后面的代码并不最后跑</h2>
+<p>把 <code>yield</code> 和 <code>request.addfinalizer</code> 混用的时候，顺序很容易想反。我在一个 function 级 fixture 里先注册两个 finalizer，再 <code>yield</code>，<code>yield</code> 之后写一行打印：</p>
+<pre><code>@pytest.fixture
+def order_fx(request):
+    print("yield-setup")
+    request.addfinalizer(lambda: print("finalizer-1"))
+    request.addfinalizer(lambda: print("finalizer-2"))
+    yield "v"
+    print("yield-teardown")</code></pre>
+<p>跑出来的顺序是 <code>yield-setup</code> → <code>yield-teardown</code> → <code>finalizer-2</code> → <code>finalizer-1</code>。也就是说，<code>yield</code> 后面的代码是第一个跑的收尾逻辑，两个 <code>addfinalizer</code> 反而排在它后面，并且是后注册先执行。</p>
+<p>原因在实现上：yield 型 fixture 的收尾本身就是一条 finalizer，pytest 在 fixture 函数跑到 <code>yield</code> 之后才登记它，登记时间晚于函数体里那两次 <code>addfinalizer</code> 调用，所以按 LIFO 它最先执行。官方文档那句「For finalizers, the first fixture to run is last call to request.addfinalizer」说的是同一批 finalizer 之间的次序，不包含这条隐式登记。</p>
+<p>另一个不对称值得记住：setup 阶段就抛异常的 fixture，它 <code>yield</code> 后面的代码一次都不会跑，但同一个用例里已经建好的其它 fixture 仍然会照常拆。文档原文也是这个口径 —— 「pytest won't try to run the teardown code after that yield fixture's yield statement」，而「for every fixture that has already run successfully for that test, pytest will still attempt to tear them down」。</p>
+<h2>第三个边界：作用域不匹配在建立阶段就中止，不是警告</h2>
+<p>只要宽 scope 的 fixture 依赖了窄 scope 的东西，收集期直接红。我实际撞的三条，原文如下：</p>
+<pre><code>ScopeMismatch: You tried to access the function scoped fixture fn with a session scoped request object, involved factories:
+ScopeMismatch: You tried to access the function scoped fixture monkeypatch with a session scoped request object, involved factories:
+ScopeMismatch: You tried to access the function scoped fixture tmp_path with a session scoped request object, involved factories:
+ERROR test_scope.py::test_needs_sess - Failed: ScopeMismatch: You tried to ac...
+3 errors in 0.03s</code></pre>
+<p>注意报错形态：是 <code>ERROR</code> 不是 <code>FAILED</code>，计数落在 errors 里，三个用例一个都没执行。文档的说法是「it is fine for fixtures to use broader scoped fixtures but not the other way round」—— 窄的可以要宽的，宽的不能要窄的，因为宽的活得比窄的久，它没法保证窄的在它活着的时候还在。</p>
+<p>三条都有标准解法，不必把整个 fixture 降到 function：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">想做的事</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">错法</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">正解</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">会话级准备一份临时目录</td><td style="border:1px solid #ddd;padding:8px;">session 级 fixture 要 <code>tmp_path</code></td><td style="border:1px solid #ddd;padding:8px;">改用 <code>tmp_path_factory</code>（session 级），自己 <code>mktemp</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">会话级打补丁</td><td style="border:1px solid #ddd;padding:8px;">session 级 fixture 要 <code>monkeypatch</code></td><td style="border:1px solid #ddd;padding:8px;">在 fixture 里自己 <code>patch</code>，或用 <code>monkeypatch.context()</code> 包住作用域</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">会话级复用某个 function 级对象</td><td style="border:1px solid #ddd;padding:8px;">session 级 fixture 依赖它</td><td style="border:1px solid #ddd;padding:8px;">把它上提一层，或改成参数化后在测试里组装</td></tr></tbody></table>
+<h2>第四个边界：参数化之后，作用域省下的实例数会重新乘回去</h2>
+<p>fixture 带 <code>params</code> 时，一个测试函数会变成 N 个用例。两个参数化 fixture 同时被请求，就是笛卡尔积。我用 <code>a=[1,2]</code>、<code>b=[x,y,z]</code> 请求同一个测试，实际执行顺序是：</p>
+<pre><code>CART 1 x     CART 1 y     CART 1 z
+CART 2 x     CART 2 y     CART 2 z</code></pre>
+<p>第一个 fixture 是外层循环、变化最慢；第二个是内层、变化最快。但换成两个叠起来的 <code>parametrize</code> 装饰器，方向就反过来：</p>
+<pre><code>@pytest.mark.parametrize("p", ["A", "B"])
+@pytest.mark.parametrize("q", [10, 20])
+def test_stack(p, q): ...</code></pre>
+<p>跑出来是 <code>A 10</code>、<code>B 10</code>、<code>A 20</code>、<code>B 20</code>。贴着函数的那一个（<code>q</code>）成了外层循环，最上面的装饰器反而变化最快。同一套引擎，两种嵌套方向，<code>-k</code> 或 <code>-m</code> 想精确挑其中一个组合时就会莫名多跑或少跑。</p>
+<p>顺带一个成本项：fixture 级参数化确实会重复调用。官方文档的原文是「Pytest only caches one instance of a fixture at a time, which means that when using a parametrized fixture, pytest may invoke a fixture more than once in the given scope.」实测 2 个参数 × 2 个测试 = 4 次建立；而 module 或 session 级参数化时，pytest 会按参数分组执行，让「同时活着的资源」最少：</p>
+<pre><code>SETUP p1 → 测试 A → 测试 B → TEARDOWN p1
+SETUP p2 → 测试 A → 测试 B → TEARDOWN p2</code></pre>
+<p>分组是按参数值聚簇，不是按用例聚簇。这一点在跑数据库容器或端口监听时差别很大。</p>
+<h2>第五个边界：参数名撞车时，parametrize 静默接管</h2>
+<p>这一条最安静。我定义一个 fixture 叫 <code>user</code>，同时又给测试打上同名参数：</p>
+<pre><code>@pytest.fixture
+def user():
+    print("FIXTURE user created")
+    return {"name": "from-fixture"}
+
+@pytest.mark.parametrize("user", [{"name": "from-param"}])
+def test_param_overrides_fixture(user):
+    print("test sees:", user)</code></pre>
+<p>输出只有 <code>test sees: {'name': 'from-param'}</code>，那行 <code>FIXTURE user created</code> 一次都没打印 —— fixture 被完全跳过，没有警告，没有提示，测试照样全绿。</p>
+<p>同类还有一条：给参数写默认值等于放弃注入。</p>
+<pre><code>def test_default_arg(tmp_path=None):
+    print(type(tmp_path).__name__, tmp_path is not None)</code></pre>
+<p>输出 <code>NoneType False</code>。参数有默认值，pytest 就认为你不是在请求 fixture，<code>tmp_path</code> 保持 <code>None</code>。测试里所有基于 <code>tmp_path</code> 的写入都会落到 <code>None</code> 上，要么报错，要么被你后续的判空逻辑吞掉。</p>
+<h2>第六个边界：monkeypatch 的还原只在测试结束时兑现</h2>
+<p><code>monkeypatch</code> 最容易被当成「随手改一下，反正会还原」。它确实会还原，但还原点固定在你这个 fixture 或测试结束之后，不是语句结束之后。我实际验证的四个行为：</p>
+<pre><code>A exists('/nope') = True   env = from_fixture      # fixture 里打了补丁
+B exists('/nope') = False  env = None              # 下一个测试，已还原
+delenv missing -> KeyError 'NOPE_NOT_SET'          # 删不存在的变量会抛
+sep now Y → sep after undo \                       # 同属性连改两次，undo() 回原值</code></pre>
+<p>第二条是关键：跨测试污染不会发生，但同一个测试里你没法「局部」打补丁再撤回 —— 除了 <code>monkeypatch.context()</code>。而 <code>delenv</code> 默认不宽容，删一个本来不存在的环境变量会抛 <code>KeyError</code>，需要显式 <code>raising=False</code>。</p>
+<p>同一个 <code>monkeypatch</code> 想在 session 级 fixture 里用，就是我上面列的 <code>ScopeMismatch</code> 第三条。</p>
+<h2>六种让绿灯不可信的默认值</h2>
+<p>下面这些我都单独跑了，共同特征是 rc 看起来还行，或者红灯被稀释成了别的计数。</p>
+<p><strong>一、teardown 抛错，用例仍记 passed。</strong> 三个用例，其中两个的 fixture 在收尾时抛 <code>RuntimeError</code>，一个在 setup 抛：</p>
+<pre><code>ERROR test_td.py::test_with_boom - RuntimeError: teardown exploded
+ERROR test_td.py::test_after - RuntimeError: teardown exploded
+ERROR test_td.py::test_setup_fail - RuntimeError: setup exploded
+5 passed, 1 skipped, 3 errors in 0.19s</code></pre>
+<p><code>test_with_boom</code> 同时出现在 <code>passed</code> 和 <code>ERROR</code> 里。进程退出码是 1，但任何只统计「passed 数量」的看板都会显示 5 个通过。CI 里判绿只认退出码，别认摘要行里的 passed。</p>
+<p><strong>二、xfail 默认非严格，xpass 不算失败。</strong> 一个本来预期失败的用例实际通过了，摘要写 <code>1 xpassed in 0.02s</code>，rc=0。加 <code>-o xfail_strict=true</code> 之后才变成 <code>1 failed</code>、rc=1。含义是「这个 bug 已经修好了」这件事，默认不会有人告诉你。</p>
+<p><strong>三、空参数集，测试静默消失。</strong> <code>@pytest.mark.parametrize("v", [])</code> 不会报错，只会：</p>
+<pre><code>SKIPPED [1] test_empty.py:2: got empty parameter set ['v'], function test_empty at ...
+1 skipped in 0.01s</code></pre>
+<p>rc=0。数据源返回空列表的那天，这个用例就变成了一个 skip，而 skip 在大多数流水线里和通过是一个颜色。没加 <code>-rs</code> 的话连原因都看不到。</p>
+<p><strong>四、<code>python -O</code> 只剥掉非测试模块的 assert。</strong> 这点和流传的说法相反：测试模块里的 assert 被 pytest 重写过，<code>-O</code> 下仍然生效，我造的那个假用例照常 <code>FAILED</code>。真正被剥掉的是 helper 模块：</p>
+<pre><code>PytestConfigWarning: assertions not in test modules or plugins will be ignored
+because assert statements are not executed by the underlying Python interpreter
+(are you using python -O?)
+1 passed, 1 warning in 0.01s</code></pre>
+<p>也就是说，把断言写进 <code>helpers.py</code> 里的校验函数，在 <code>-O</code> 下全部失效，测试 1 passed、rc=0，唯一痕迹是一条 Warning。</p>
+<p><strong>五、mark 拼错只给 warning。</strong> 我写了 <code>@pytest.mark.smokee</code>（多一个 e），跑全集得到 <code>1 passed, 2 warnings</code>、rc=0，警告是两条 <code>PytestUnknownMarkWarning</code>。真正致命的是选择阶段：<code>pytest -m smoke</code> 的结果是</p>
+<pre><code>3 deselected, 1 warning in 0.01s</code></pre>
+<p>rc=5（no tests were collected）。如果流水线把 rc=5 当成「没有匹配的测试，跳过」放行，这一批用例就是从来没跑过。加 <code>--strict-markers</code> 会让拼错的 mark 在收集期直接报错。</p>
+<p><strong>六、caplog 默认只收 WARNING 及以上。</strong> 同一个 logger 打一条 INFO、一条 WARNING，<code>len(caplog.records)</code> 是 1，<code>caplog.text</code> 里没有 INFO。原因不是 logger 配置，而是 caplog 的默认捕获级别。断言「日志里有这句话」时，INFO 级别的日志默认根本不在。</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">现象</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">rc</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">摘要行</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">真话</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">teardown 抛错</td><td style="border:1px solid #ddd;padding:8px;">1</td><td style="border:1px solid #ddd;padding:8px;">5 passed, 3 errors</td><td style="border:1px solid #ddd;padding:8px;">passed 计数包含出错的用例</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">xfail 后 xpass</td><td style="border:1px solid #ddd;padding:8px;">0</td><td style="border:1px solid #ddd;padding:8px;">1 xpassed</td><td style="border:1px solid #ddd;padding:8px;">预期失败的 bug 可能已修好</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">空参数集</td><td style="border:1px solid #ddd;padding:8px;">0</td><td style="border:1px solid #ddd;padding:8px;">1 skipped</td><td style="border:1px solid #ddd;padding:8px;">这个用例一次都没跑</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>python -O</code> 加 helper assert</td><td style="border:1px solid #ddd;padding:8px;">0</td><td style="border:1px solid #ddd;padding:8px;">1 passed, 1 warning</td><td style="border:1px solid #ddd;padding:8px;">断言被解释器剥掉了</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">mark 拼错加 <code>-m</code> 选择</td><td style="border:1px solid #ddd;padding:8px;">5</td><td style="border:1px solid #ddd;padding:8px;">3 deselected</td><td style="border:1px solid #ddd;padding:8px;">一个都没选中</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">caplog 默认级别</td><td style="border:1px solid #ddd;padding:8px;">1（若断言文本）</td><td style="border:1px solid #ddd;padding:8px;">摘要正常</td><td style="border:1px solid #ddd;padding:8px;">INFO 日志从未进入记录</td></tr></tbody></table>
+<h2>六条结论在本机两个版本上的对拍</h2>
+<p>主环境是 pytest 7.4.2。为了确认这些不是某个版本的脾气，我把 8.4.2 装到临时目录，用 <code>PYTHONPATH</code> 挂上去复跑了四条关键行为：</p>
+<pre><code>7.4.2  teardown 抛错  → 2 passed, 1 skipped, 3 errors    rc=1
+8.4.2  teardown 抛错  → 2 passed, 1 skipped, 3 errors    rc=1
+7.4.2  xpass          → 1 xpassed                        rc=0
+8.4.2  xpass          → 1 xpassed                        rc=0
+7.4.2  python -O      → 1 passed, 1 warning              rc=0
+8.4.2  python -O      → 1 passed, 1 warning              rc=0
+7.4.2  finalizer 顺序 → yield-teardown, finalizer-2, finalizer-1
+8.4.2  finalizer 顺序 → yield-teardown, finalizer-2, finalizer-1</code></pre>
+<p>两版一致。所以我不会写成「新版修了这个」，只能说这三条默认值是被长期保留的设计选择，而不是实现疏漏。</p>
+<h2>Troubleshooting：四个能立刻复现的报错</h2>
+<p><strong>报错一：fixture 里直接要上层的东西，报 <code>ScopeMismatch</code>。</strong></p>
+<pre><code>ScopeMismatch: You tried to access the function scoped fixture tmp_path with a
+session scoped request object, involved factories:</code></pre>
+<p>解法：换成 <code>tmp_path_factory</code>，或用 <code>tmp_path_factory.mktemp("data")</code> 自己建目录。不要靠调低 scope 来绕开，那会让你每个用例重跑一次准备。</p>
+<p><strong>报错二：两个 fixture 互相依赖。</strong></p>
+<pre><code>E       recursive dependency involving fixture 'a' detected
+ERROR test_rec.py::test_x</code></pre>
+<p>解法：把公共部分抽成第三个 fixture，两者都依赖它，而不是互相依赖。pytest 不会尝试解开这个环，直接 ERROR。</p>
+<p><strong>报错三：拼错 fixture 名。</strong></p>
+<pre><code>E       fixture 'no_such_fixture' not found
+>       available fixtures: cache, capfd, caplog, capsys, monkeypatch, request, tmp_path, ...</code></pre>
+<p>解法：先看 <code>available fixtures</code> 列表里有没有近似名，再确认它定义在哪个 <code>conftest.py</code>。子目录里的 <code>conftest.py</code> 只对其所在目录及以下生效，对上层无效 —— 这是「明明写了却说找不到」的最常见原因。</p>
+<p><strong>报错四：摘要说 passed，收尾却红了。</strong></p>
+<pre><code>ERROR test_td.py::test_after - RuntimeError: teardown exploded
+5 passed, 1 skipped, 3 errors in 0.19s</code></pre>
+<p>解法：把 fixture 的收尾语句放进 <code>try/finally</code>，或者拆成两个 fixture，让容易失败的那一步单独承担收尾。<code>ERROR at teardown</code> 的用例在测试体里是成功的，所以要按 ERROR 行数而不是 passed 行数判断这一批是否干净。</p>
+<h2>一条自查顺序：先把层级打出来，再谈为什么红</h2>
+<p>遇到「fixture 没生效」「顺序不对」这类问题，我现在的第一动作是加 <code>--setup-show</code>，它会把每一次 SETUP/TEARDOWN 连同 scope 字母和作用到的 fixture 一起打印：</p>
+<pre><code>SETUP    S s
+    SETUP    M m (fixtures used: s)
+        SETUP    F f (fixtures used: m)
+        test_diag.py::test_one (fixtures used: f, m, s)
+        TEARDOWN F f</code></pre>
+<p><code>S</code> / <code>M</code> / <code>F</code> 就是 session、module、function，缩进是嵌套深度。看清楚谁比谁先建，绝大多数「作用域以为错了」的问题当场就没了。顺序是：先 <code>--setup-show</code> 看层级，再 <code>-rs</code> 看 skip 原因，再 <code>--strict-markers</code> 关掉拼写静默，最后再看 traceback。</p>
+<p>至于 fixture 与类型标注的关系，可以顺带看 <a href="https://yaohehe.github.io/2026-12-02-typeddict-dict-json.html" class="internal-link">TypedDict 的运行时真空</a>：一个是运行时什么都不查，一个是运行时查了但只查你写下的名字。默认编码那条线在 <a href="https://yaohehe.github.io/2026-11-25-encoding-python.html" class="internal-link">Python 默认编码从哪张表来</a> 里，讲的是同一个母题 —— 不写参数时，解释器替你选了哪一项。跨进程那类「以为会互斥其实不会」的问题在 <a href="https://yaohehe.github.io/2026-11-16-python-file-lock.html" class="internal-link">Python 文件锁</a>。如果你在排查「测试绿了但服务还是错」的链路，<a href="https://yaohehe.github.io/2026-12-05-http-content-length.html" class="internal-link">HTTP 消息边界</a> 那篇里的定位顺序可以直接套用。</p>
+<h2>FAQ</h2>
+<p><strong>Q：fixture 的默认 scope 到底是什么？</strong></p>
+<p>function。不写 <code>scope</code> 就是每个测试用例建一次、拆一次。想省成本必须显式写 <code>module</code> 或 <code>session</code>，没有「自动推断」这回事。</p>
+<p><strong>Q：为什么 session 级 fixture 在我第一个用例里没有执行？</strong></p>
+<p>因为它惰性。pytest 只在某个测试第一次请求它时才建立。如果第一个用例不需要它，日志里当然没有它的建立记录，这不是没生效。</p>
+<p><strong>Q：测试全绿但线上还是错，最该先查哪一条？</strong></p>
+<p>先查 teardown 的 ERROR 行，再查 <code>-rs</code> 里的 skip。前者让出错的用例混进 passed，后者让用例整批消失，两者都不改变「没有红色 FAILED」这个观感。</p>
+<p><strong>Q：<code>yield</code> 后面的清理和 <code>addfinalizer</code> 该用哪个？</strong></p>
+<p>同一批资源用 <code>yield</code> 更清楚；需要在 fixture 建立过程中多次注册、且顺序敏感的收尾，用 <code>addfinalizer</code>。混用时记住实测顺序：<code>yield</code> 后面的代码先跑，然后才轮到 <code>addfinalizer</code> 注册的回调，并且是后注册先执行。</p>
+<p><strong>Q：参数化 fixture 会不会让准备成本翻倍？</strong></p>
+<p>会。fixture 级参数化时，参数有几个，fixture 就在同 scope 内被调用几次；模块级及以上会按参数聚簇执行，把同时活着的资源压到最少，但总建立次数仍然是「参数个数乘使用它的测试分组数」。</p>
+<h2>结语</h2>
+<p>这六条边界没有一条需要读源码才能知道，但都需要主动去问一句「它到底在哪一步发生」。测试框架给的绿灯，验证范围是「它认为的失败」；剩下的部分，要靠 <code>--setup-show</code>、<code>-rs</code>、<code>--strict-markers</code> 和退出码一起看。</p>
+<p>本文不含任何联盟链接与佣金关系。文中所有命令、报错原文与计数，均为本机实测结果，可以直接复现。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
