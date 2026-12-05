@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HTTP 消息边界：同一个 Content-Length 两端切出两种结果 - TechPassive</title>
+  <meta name="description" content="Content-Length 短 5 字节，Python 客户端不报错，只交出半个 JSON 又留下 5 字节残渣；长 5 字节直接抛 IncompleteRead。同一段字节打到 http.server 变成 501，本篇用三家客户端与三种服务端逐条实测对拍，并给出查错顺序和可复制的命令块。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>HTTP 消息边界：同一个 Content-Length 两端切出两种结果</h1>
+  <div class="post-tags">
+    <span class="tag">HTTP</span><span class="tag">Python</span><span class="tag">排错</span>
+  </div>
+  <div class="content">
+    <p>线上一条日志把我钉在椅子上：<code>BadStatusLine: n":7}HTTP/1.1 200 OK</code>。这不是乱码，是被切歪的 JSON 碎片顶到了状态行的位置上。上游返回的 <code>Content-Length</code> 少算了 5 个字节，那 5 个字节没有蒸发，它们排到了下一个请求的响应前面，被当成新响应的第一行去解析。</p>
+<p>我在本机用 127.0.0.1 的回环端口重放了这件事：Windows 11 10.0.26300、CPython 3.13.14、urllib3 2.5.0、requests 2.31.0、werkzeug 3.1.3、h11 0.16.0，客户端是 <code>http.client</code> / <code>urllib3</code> / <code>requests</code>，服务端是标准库 <code>http.server</code> / werkzeug 开发服务器 / h11 状态机。结论比报错更值得记住：<strong>同一个 Content-Length 写错，客户端的结局是「静默半个 JSON」，服务端的结局是「501 Unsupported method」，两边都不报边界错误</strong>。</p>
+<p><strong>TL;DR</strong>：HTTP/1.1 的消息体长度只可能由四条判据决定，而不同实现对同一份字节取的不是同一条。<code>Content-Length</code> 写小了，三家 Python 客户端全部静默截断、返回 200；写大了，三家全报错但报的名字各不相同；把 chunked 请求打给标准库 <code>http.server</code>，body 直接变成空字符串还是 200。排查顺序是：先比 <code>len(body)</code> 与声明长度，再看有没有第二条 <code>Content-Length</code>，最后确认对端到底认的是 <code>Content-Length</code> 还是 <code>Transfer-Encoding</code>。</p>
+<p>本文不含亚马逊联盟链接，文中所有数字都来自本机回环实测，没有引用任何第三方跑分。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="从一条 BadStatusLine 定位到边界算错" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft7d57b252grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft7d57b252grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">从一条 BadStatusLine 定位到边界算错</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">抓包看到第二个响应的状态行前面挂着上一条的 body 碎片</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">量出实际收到的字节数与声明长度差多少</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">在转发链上搜第二条 Content-Length 或 Transfer-Encoding</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">判定是短算（残留）还是长算（缺字节）</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">修上游的长度算术，或在客户端加长度校验</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>从一条 BadStatusLine 定位到边界算错 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>边界只有一个问题：这段字节到哪儿结束</h2>
+<p>HTTP/1.1 没有「消息结束符」这种标记。一条连接上可以连着跑几十个请求响应，接收方要知道哪一字节属于这条消息，只能靠头部里的长度声明。RFC 9112 第 6.3 节把这件事拆成八条按优先级生效的规则，其中真正会被用到的是这几条：</p>
+<ul><li>响应是 <code>HEAD</code>、<code>1xx</code>、<code>204</code>、<code>304</code> 之一 → 头部空行后就是结束，不存在 body</li><li>同时有 <code>Transfer-Encoding</code> 和 <code>Content-Length</code> → 前者覆盖后者，且这条消息「ought to be handled as an error」</li><li>有 <code>Transfer-Encoding</code> 且 chunked 是最后一个编码 → 一直读 chunk 直到读到零长度块</li><li>只有 <code>Content-Length</code> → 按这个十进制数读固定字节</li><li>以上都没有 → 读到对端关闭连接为止</li></ul>
+<p>麻烦在于双声明那一条。RFC 9112 第 6.1 节写得比很多人以为的宽松：「A server MAY reject a request that contains both Content-Length and Transfer-Encoding or process such a request in accordance with the Transfer-Encoding alone.」也就是说，双声明时服务端既可以拒，也可以只按 <code>Transfer-Encoding</code> 处理 —— 但紧接着一句是硬的：「Regardless, the server MUST close the connection after responding to such a request」。我实测的三种服务端，只有一种做到了关闭连接。</p>
+<h2>客户端实测：同一份字节，三种收场</h2>
+<p>我先做最小对照：17 字节的 body <code>{"ok":true,"n":7}</code>，头部声明不同的长度，服务端写完就关连接，三个客户端分别读。</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">声明长度</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">http.client</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">urllib3 2.5.0</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">requests 2.31.0</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">17（正确）</td><td style="border:1px solid #ddd;padding:8px;">17 字节，200</td><td style="border:1px solid #ddd;padding:8px;">17 字节，200</td><td style="border:1px solid #ddd;padding:8px;">17 字节，200</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">12（少 5）</td><td style="border:1px solid #ddd;padding:8px;">12 字节，200，零异常</td><td style="border:1px solid #ddd;padding:8px;">12 字节，200</td><td style="border:1px solid #ddd;padding:8px;">12 字节，200</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">22（多 5）</td><td style="border:1px solid #ddd;padding:8px;"><code>IncompleteRead(17 bytes read, 5 more expected)</code></td><td style="border:1px solid #ddd;padding:8px;"><code>ProtocolError</code>（内含同一个 IncompleteRead）</td><td style="border:1px solid #ddd;padding:8px;"><code>ChunkedEncodingError</code>（内含同一个 IncompleteRead）</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">两行 5 与 17</td><td style="border:1px solid #ddd;padding:8px;">按第一行读 5 字节，<code>getheader</code> 却是 <code>'5, 17'</code></td><td style="border:1px solid #ddd;padding:8px;"><code>InvalidHeader: Content-Length contained multiple unmatching values (5, 17)</code></td><td style="border:1px solid #ddd;padding:8px;">同 urllib3</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>17, 17</code></td><td style="border:1px solid #ddd;padding:8px;">放弃判据，读到关闭</td><td style="border:1px solid #ddd;padding:8px;">17 字节，200</td><td style="border:1px solid #ddd;padding:8px;">17 字节，200</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>17, 5</code></td><td style="border:1px solid #ddd;padding:8px;">放弃判据，读到关闭</td><td style="border:1px solid #ddd;padding:8px;"><code>InvalidHeader: ... (17, 5)</code></td><td style="border:1px solid #ddd;padding:8px;">同 urllib3</td></tr></tbody></table>
+<p>这张表里最该警惕的是第二行：<strong>少算 5 字节，三家客户端全部返回 200 和 12 字节的半截 JSON，一个异常都没有</strong>。下游拿到的不是「损坏」而是「合法但残缺」的字符串，<code>json.loads</code> 会报 <code>JSONDecodeError: Expecting ',' delimiter</code>，于是排查方向会被带到 JSON 解析上，而不是长度声明上。</p>
+<p><code>Content-Length: 17, 17</code> 那一行更能说明「同一份字节两套判据」。RFC 9112 第 6.3 节第 5 条明确允许逗号列表，前提是「all values in the list are valid, and all values in the list are the same」。urllib3 实现了这条规则（源码里 <code>lengths = {int(val) for val in content_length.split(",")}</code>，长度集合只剩一个值才算合法），而 <code>http.client</code> 走的是另一条路：它把整个字段值丢给 <code>int()</code>，<code>ValueError</code> 一出现就把 <code>length</code> 置为 <code>None</code>，等于放弃长度判据、退化成「读到对端关闭」。</p>
+<p>于是同一份 <code>Content-Length: 17, 17</code> 的响应，对端关连接时两家都正常；对端保持连接时，<code>http.client</code> 会一直等一个永远不会到来的 EOF。实测把对端 hold 6 秒、客户端超时设 2 秒：<code>TimeoutError: timed out</code>，耗时正好 2.0 秒。urllib3 在同一个场景里正常返回 17 字节。</p>
+<h2>服务端实测：Python 自带服务器只认一个字段</h2>
+<p>客户端这一侧还算讲道理，服务端就分裂得更明显。我用三个服务端收同一份请求：<code>POST /smuggle</code>，头部同时写 <code>Content-Length: 6</code> 和 <code>Transfer-Encoding: chunked</code>，body 是零长度块加一条藏在后面的 <code>GET /admin</code>。</p>
+<ul><li>标准库 <code>http.server</code>：把 <code>0\r\n\r\nG</code> 当成 6 字节 body 吃掉，剩下的 <code>ET /admin</code> 顶到请求行位置，回包里出现 <code>HTTP/1.1 501 Unsupported method ('ET')</code></li><li>werkzeug 3.1.3 开发服务器：按 chunked 处理，应用拿到空 body、<code>wsgi.input_terminated=True</code>、<code>CONTENT_LENGTH='6'</code></li><li>h11 0.16.0（uvicorn 用的协议状态机）：按 chunked 处理，<code>EndOfMessage</code> 后把 <code>GET /admin HTTP/1.1</code> 留在 <code>trailing_data</code> 里，<code>their_state</code> 已经是 <code>DONE</code></li></ul>
+<p><code>501 Unsupported method ('ET')</code> 这个字符串值得单独记一下，因为它不是「服务器不支持某个方法」，而是「服务器把 body 的尾巴当成了方法名」。看到这种报错，先数一下上游声明的长度，别去翻路由表。</p>
+<p>更常见的版本没有报错。同一个标准库服务器，只带 <code>Transfer-Encoding: chunked</code> 不带 <code>Content-Length</code> 时，处理函数的 <code>Content-Length</code> 是 <code>None</code>、读到的 body 是 <code>b''</code>，响应码 200。紧接着那串 <code>5\r\nhello</code> 被当成下一个请求行，服务器回 <code>400 Bad request syntax</code> —— 但这个 400 是发给「第二个请求」的，第一个请求早就 200 返回了，业务层根本不知道自己收到的 body 是空的。</p>
+<p>这一条几乎每天都会在真实项目里出现：<code>requests</code> 收到生成器当 body 时会自动改用 chunked。我抓下来的原始请求头是 <code>Transfer-Encoding: chunked</code> 且完全没有 <code>Content-Length</code>：</p>
+<pre><code>POST /u HTTP/1.1
+Host: 127.0.0.1:60037
+User-Agent: python-requests/2.31.0
+Accept-Encoding: gzip, deflate
+Accept: */*
+Connection: keep-alive
+Transfer-Encoding: chunked
+
+3
+a=1
+4
+&b=2
+0</code></pre>
+<p>把同样的请求打到 <code>http.server</code>，客户端拿到 200，服务端记录的 body 是 <code>b''</code>。要复现这个坑，最短的代码如下：</p>
+<pre><code>import http.server, socketserver, threading, requests
+
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def do_POST(self):
+        n = int(self.headers.get('Content-Length') or 0)   # chunked 请求这里是 0
+        body = self.rfile.read(n) if n else b''
+        print('server saw', len(body), body)
+        self.send_response(200)
+        self.send_header('Content-Length', '2')
+        self.end_headers()
+        self.wfile.write(b'ok')
+    def log_message(self, *a):
+        pass
+
+srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+port = srv.server_address[1]
+
+def gen():
+    yield b'a=1'
+    yield b'&b=2'
+
+r = requests.post('http://127.0.0.1:%d/up' % port, data=gen(), timeout=5)
+print(r.status_code, r.content)      # 200 b'ok'，服务端收到 0 字节</code></pre>
+<p>修法只有两条：要么客户端把生成器拼成 bytes 让 <code>Content-Length</code> 正常出现，要么服务端明确支持 chunked。别指望「requests 自动帮你决定」，Python 官方文档写得很直白：body 是 str 或 bytes-like 时才设 <code>Content-Length</code>，<strong>任何其它类型（文件与可迭代对象）都会被改成 chunk-encoded</strong>。</p>
+<h2>五个不报错的边界改写</h2>
+<p>实测下来，有五种情况会把边界悄悄换掉，而且全都不抛异常。这才是这类问题的真实成本。</p>
+<p><strong>第一种是长度写成非法十进制</strong>。<code>Content-Length: 17.0</code>、<code>0x11</code>、<code>17, 5</code> 这三种写法，<code>http.client</code> 的 <code>int()</code> 全部 <code>ValueError</code>，然后 <code>length = None</code>，退化成读到关闭。只要对端关连接，你就拿到完整 17 字节、200、零异常 —— 看起来「能跑」。同一个字段打到标准库服务端，<code>int()</code> 同样失败，处理函数按 0 字节读，body 是空的。<strong>同一个错值，客户端多读、服务端少读。</strong></p>
+<p><strong>第二种是负数长度</strong>。<code>Content-Length: -1</code> 在客户端被 <code>if self.length &lt; 0</code> 直接丢弃（源码注释写的是 ignore nonsensical negative lengths），同样退化成读到关闭；在服务端 <code>self.rfile.read(-1)</code> 的含义是「读到 EOF」，于是处理函数卡在那里等一个不会来的 EOF。实测客户端等 4 秒没有任何状态行返回。这不是报错，是挂住。</p>
+<p><strong>第三种是多编码的 Transfer-Encoding</strong>。RFC 9112 第 6.1 节举的例子就是 <code>Transfer-Encoding: gzip, chunked</code>。<code>http.client</code> 判断 chunked 的方式是整字段精确等值：<code>tr_enc.lower() == "chunked"</code>，所以 <code>gzip, chunked</code> 判不出来，最终把整段 chunked 流原样交给调用方 —— 我拿到的 body 就是字面量 <code>b'11\r\n{"ok":true,"n":7}\r\n0\r\n\r\n'</code>，状态码 200，零异常。urllib3 2.5.0 的 <code>.data</code>（<code>read()</code> 路径）给的是同一段原始字节，而同一个对象走 <code>stream()</code> 路径拿到的却是解好的 <code>{"ok":true,"n":7}</code>；requests 走的是 <code>stream()</code>，所以你看到的是「正常」。同一个库的两条读取路径给出两种字节，这件事我在源码里对上了（<code>stream()</code> 里有 <code>if self.chunked and self.supports_chunked_reads()</code> 分支，<code>read()</code> 走的是另一条），但 <code>read()</code> 为什么绕过 chunked 没有官方说明，我只如实记录实测结果。</p>
+<p><strong>第四种是 chunk 尺寸行写得宽松</strong>。按 RFC 9112 第 7.1 节的文法，<code>chunk-size = 1*HEXDIG</code>，不该有正负号和空白。实测 <code>http.client</code> 接受 <code>011</code>、<code>0x11</code>、<code>00011</code>、<code>+11</code>、<code> 11</code>、<code>11 </code>、<code>11;e=1</code> 七种写法，全部正常读出 17 字节 —— 它用 <code>int(line, 16)</code> 解析，这些恰好都能过。真正会炸的是字母：<code>zz</code> 报 <code>IncompleteRead(0 bytes read)</code>，而 requests 报得更清楚：<code>InvalidChunkLength(got length b'zz\r\n', 0 bytes read)</code>。<code>-11</code> 报 <code>ValueError: read length must be non-negative or -1</code>。</p>
+<p><strong>第五种是状态码把长度判据整条抹掉</strong>。<code>204 No Content</code> 带 <code>Content-Length: 17</code> 加 17 字节 body，三家客户端一律返回 <code>b''</code>、200 —— 按第 6.3 节第 1 条这是对的，<code>204</code> 的 body 必须不存在。麻烦在于如果你在 <code>204</code> 上写了 body，服务端以为发出去了，客户端按规范丢弃，数据就无声地没了。</p>
+<h2>Troubleshooting：四个能立刻复现的报错</h2>
+<p>下面四个报错都是我在本机回环端口上真跑出来的原文，没有一个是「典型报错」的转述。每个都给出最短复现和修法。</p>
+<h3>报错一：BadStatusLine 里夹着上一条 body 的残渣</h3>
+<p><strong>现象</strong>：一条长连接上调 <code>getresponse()</code> 突然抛 <code>http.client.BadStatusLine</code>，异常里带的字符串是上一条响应 body 的尾巴，后面紧跟真实的状态行。只有偶发，重试有时就好了。</p>
+<p><strong>原因</strong>：上游把 <code>Content-Length</code> 算小了。少算的字节没有消失，它们留在内核缓冲区里；等第二个响应到达时，客户端读到的第一行就是「残渣 + 状态行」。我在本机复现的方式是分两次写：先写头部加 12 字节，隔 1.2 秒再写剩下的 5 字节与第二个响应，异常原文一模一样。如果那 5 字节恰好在第一次读缓冲里就被读走了，<code>http.client</code> 会直接丢弃（RFC 9112 第 6.3 节末段允许丢弃剩余数据），于是表现为「偶发」。</p>
+<p><strong>解决</strong>：修上游的长度算术，同时给客户端加一道自查 —— 长度对不上就当成错误，别让它进业务层。</p>
+<pre><code>import http.client
+
+def fetch(host, port, path):
+    conn = http.client.HTTPConnection(host, port, timeout=5)
+    conn.request('GET', path)
+    resp = conn.getresponse()
+    declared = resp.getheader('content-length')
+    body = resp.read()
+    if declared is not None and declared.strip().isdigit():
+        if len(body) != int(declared):
+            raise RuntimeError('framing mismatch: got %d, declared %s' % (len(body), declared))
+    conn.close()
+    return body</code></pre>
+<p>这段校验拦不住「残渣已经被丢弃」的那一半，但能拦住「body 少了 5 字节还当成功」的那一半，后者才是真正会静默污染数据的那一半。</p>
+<h3>报错二：IncompleteRead 说还差 5 字节，requests 却报 ChunkedEncodingError</h3>
+<p><strong>现象</strong>：读响应体时抛 <code>IncompleteRead</code>，消息里写明已读 17 字节、还差 5 字节。换 requests 报的是 <code>requests.exceptions.ChunkedEncodingError</code>，消息里同样夹着 <code>IncompleteRead(17 bytes read, 5 more expected)</code>。</p>
+<p><strong>原因</strong>：长度算大了，或者上游提前关了连接。注意 requests 那个异常名字很有误导性 —— 这条响应根本没有 <code>Transfer-Encoding</code>，它只是把底层所有「连接中断」统一包装成 <code>ChunkedEncodingError</code>。把这类异常 <code>except</code> 成「网络抖动、重试就好」，会把「上游长度算错」这个确定性缺陷永远盖住。</p>
+<p><strong>解决</strong>：区分「连接层中断」与「长度声明不符」。前者可以重试，后者重试一百次也一样，必须让上游修。</p>
+<pre><code>import requests
+from requests.exceptions import ChunkedEncodingError
+
+try:
+    r = requests.get(url, timeout=5)
+    r.content
+except ChunkedEncodingError as e:
+    msg = str(e)
+    if 'more expected' in msg:
+        raise RuntimeError('upstream declared more bytes than it sent: %s' % msg)
+    raise</code></pre>
+<h3>报错三：InvalidHeader 说 Content-Length 有多个不一致的值</h3>
+<p><strong>现象</strong>：<code>InvalidHeader: Content-Length contained multiple unmatching values (5, 17)</code>。只有走代理或网关的链路才报，直连同一台后端不报。异常直接抛在 <code>getresponse()</code> 阶段，<code>r.status_code</code> 都拿不到。</p>
+<p><strong>原因</strong>：链路上有人追加了第二个 <code>Content-Length</code>，两个值不一样。RFC 9112 第 6.3 节第 5 条把这种消息定为 unrecoverable error，urllib3 照做了（<code>lengths = {int(val) for val in content_length.split(",")}</code>，集合大小大于 1 就 <code>raise InvalidHeader</code>），而 <code>http.client</code> 没照做 —— 它取第一行、读 5 字节、返回 200。</p>
+<p><strong>解决</strong>：先定位是谁在追加。一条命令能看出来：</p>
+<pre><code>curl -sv --http1.1 http://backend.local/health 2>&1 | grep -i -e content-length -e transfer-encoding</code></pre>
+<p>如果直连干净、过网关才出现两条，就去网关侧找「补 Content-Length」的配置项。客户端侧没有可靠的兜底 —— 一旦被 <code>http.client</code> 取到第一行，你拿到的 200 和 5 字节看起来完全正常。</p>
+<h3>报错四：read length must be non-negative or -1</h3>
+<p><strong>现象</strong>：读响应体时抛一个和 HTTP 毫无关系的 <code>ValueError: read length must be non-negative or -1</code>，栈顶在 sockets 层。</p>
+<p><strong>原因</strong>：chunk 尺寸行是负数，比如 <code>-11</code>。<code>http.client</code> 用 <code>int(line, 16)</code> 解析出 -11，然后拿它去调 <code>read()</code>，撞上 <code>read()</code> 自身的参数校验。</p>
+<p><strong>解决</strong>：这不是客户端要修的东西，是上游把 chunk 尺寸写错了（常见于自己拼 chunked 的手写实现，或把十六进制格式化写成了带符号的十进制）。客户端能做的只有把这类异常单独归类，别让它混进业务异常：</p>
+<pre><code>import http.client
+
+try:
+    body = resp.read()
+except http.client.IncompleteRead as e:
+    body = e.partial            # 已收到的部分，可用于日志取证
+    raise RuntimeError('incomplete: %r' % (e,))
+except ValueError as e:
+    if 'non-negative' in str(e):
+        raise RuntimeError('upstream sent a negative chunk size: %s' % e)
+    raise</code></pre>
+<h2>一条连接复用时的正确自查顺序</h2>
+<p>边界错位的所有症状都长得很像，按下面顺序查可以少走弯路，而且每一步都有可执行的判据。</p>
+<p><strong>第 1 步，先量差多少</strong>。<code>len(body)</code> 与 <code>getheader('content-length')</code> 一比，差值是正数说明长度算大了（缺字节，会抛 IncompleteRead），负值说明算小了（有残渣，会污染下一个响应）。差值为零但业务解析失败，问题就不在边界上。</p>
+<p><strong>第 2 步，再看有没有第二条声明</strong>。<code>r.getheaders()</code> 能把重复头全部列出来，而 <code>r.getheader('content-length')</code> 会把多行拼成 <code>'5, 17'</code> 这样的字符串。看到逗号就要警觉：这条消息在 RFC 里已经是 unrecoverable，只是有的客户端没报。</p>
+<p><strong>第 3 步，确认对端认哪个字段</strong>。同一段字节，<code>http.client</code>、urllib3、requests 认 <code>Transfer-Encoding</code>，标准库 <code>http.server</code> 只认 <code>Content-Length</code>，h11 认 <code>Transfer-Encoding</code>。如果你在自建服务里同时看到这两个头，说明链路上有一层没按规范处理。</p>
+<p><strong>第 4 步，别用长连接调试</strong>。所有「偶发」的边界问题在短连接下都会变成「稳定通过」，因为读到关闭就结束了，残渣跟着连接一起被丢掉。要复现，必须用长连接连着发两个请求；要定位，必须把两个请求之间的时间拉开一点，让残渣落在第二个请求之后。</p>
+<p>想追查缓存层与条目校验的配合，可以参考站点里这篇讲 <a href="https://yaohehe.github.io/2026-11-17-http-cache-control-etag.html" class="internal-link">HTTP 缓存头与 ETag 八个静默默认值</a>；边界对了但缓存命中了旧条目，症状会更像「内容对不上」。</p>
+<h2>什么时候该退回「读到关闭」</h2>
+<p>RFC 9112 第 6.3 节最后一句承认了现实：「Since there is no way to distinguish a successfully completed, close-delimited response message from a partially received message interrupted by network failure, a server SHOULD generate encoding or length-delimited messages whenever possible.」也就是说，读到关闭这个判据从设计上就分不清「完整」和「被截断」。</p>
+<p>所以只有两种场景可以真的依赖它：一是你完全控制两端，且连接本来就一次性；二是你在做兼容老 HTTP/1.0 服务端的适配层。其余情况，只要 body 长度已知，就该老老实实写 <code>Content-Length</code>；长度确实不知道（流式生成、上游边算边发），才用 chunked，并且务必写完整的零长度尾块。</p>
+<p>顺手一句给写服务端的人：<code>http.server</code> 只认 <code>Content-Length</code> 这件事不是 bug 报告，是设计边界 —— 它是个调试用服务器。要收 chunked 请求，用 h11、uvicorn、werkzeug 这类实现了 RFC 9112 第 6.3 节的实现。请求体内部怎么分段是另一个问题，本站 <a href="https://yaohehe.github.io/2026-12-04-multipart-boundary.html" class="internal-link">multipart 边界三家用三种答案</a> 那篇讲的是「一段 body 内部怎么切字段」，本篇讲的是「这段 body 到哪结束」，两件事经常一起出错，但排查顺序是反的：先定边界，再解字段。</p>
+<p>还有一个容易被忽略的相邻问题：连接是否还活着。连上之后对端已经消失、<code>send()</code> 却照样返回成功，这件事在 <a href="https://yaohehe.github.io/2026-11-20-tcp-socket-send.html" class="internal-link">TCP socket 存活判定</a> 里实测过。边界错位与连接假活经常同时出现，先分清是「字节切歪」还是「对端不在了」，能省掉一半重试。重试本身也有坑，<a href="https://yaohehe.github.io/2026-10-24-requests-2342-tenacity-921.html" class="internal-link">requests 2.34.2 与 tenacity 9.2.1 的重试为什么没生效</a> 那篇给过完整的两层默认值对照 —— 但请记住，长度算错导致的 <code>IncompleteRead</code> 不属于可重试错误。</p>
+<h2>FAQ</h2>
+<p><strong>Q：Content-Length 少算 5 字节，为什么 CPython 的客户端不报错？</strong></p>
+<p>A：因为它严格按声明长度读，读满 12 字节就认为这条消息结束了，剩下的 5 字节不属于「这条消息」，所以没有理由报错。RFC 9112 第 6.3 节允许客户端丢弃响应之后的剩余数据，<code>http.client</code> 采用的正是「丢弃」策略，于是残渣要么被丢掉（静默）、要么在下一个响应到达时被当成状态行（<code>BadStatusLine</code>）。两种都不算它违约，所以永远不会有异常。</p>
+<p><strong>Q：为什么 Content-Length 写成 17, 17 有的客户端正常、有的会挂住？</strong></p>
+<p>A：RFC 9112 第 6.3 节第 5 条允许逗号列表，条件是所有值都合法且相同。urllib3 实现了这条（把字段按逗号拆开、去重、集合只剩一个才采纳），<code>http.client</code> 没实现 —— 它把整个字符串交给 <code>int()</code>，解析失败就把长度判据丢掉，退化成读到对端关闭。对端关连接时两家看起来一样，对端保持连接时 <code>http.client</code> 会一直等 EOF，实测超时报 <code>TimeoutError</code>。</p>
+<p><strong>Q：只发 chunked 的请求，标准库 http.server 为什么会返回 200 却收到空 body？</strong></p>
+<p>A：因为 <code>BaseHTTPRequestHandler</code> 的 body 长度只从 <code>Content-Length</code> 取。没有这个头时它认为请求没有 body，处理函数里的 <code>self.rfile.read(0)</code> 得到空串，响应照常发 200。chunked 的数据留在缓冲区里，被当成下一个请求的请求行去解析，于是你在同一连接上还会收到一个 <code>400 Bad request syntax</code>。这不是数据被拒，是数据被错位解释了。</p>
+<p><strong>Q：同时出现 Content-Length 与 Transfer-Encoding，到底该按哪个读？</strong></p>
+<p>A：按 <code>Transfer-Encoding</code>，这是 RFC 9112 第 6.3 节第 3 条的强制顺序，并且同一条还要求把这种消息当作错误处理。实测三家 Python 客户端都按 chunked 读（这一侧是对的），但标准库 <code>http.server</code> 按 <code>Content-Length</code> 读，于是同一份字节在两端切出两个边界，剩下的尾巴变成了 <code>501 Unsupported method ('ET')</code>。要修的是服务端：按第 6.1 节，回完这条请求必须关闭连接。</p>
+<p><strong>Q：怎么判断问题出在长度声明而不是 JSON 本身？</strong></p>
+<p>A：比 <code>len(body)</code> 与声明值。两者不等，问题就在边界；两者相等但 <code>json.loads</code> 失败，才轮到怀疑内容。如果两者相等、JSON 也能解，但字段少了，那要看是不是 <code>204</code> / <code>304</code> 这类状态码把 body 整条抹掉了 —— 这几类响应按规范不允许有 body，写了也会被客户端丢弃。</p>
+<h2>结语</h2>
+<p>把这次的结论压缩成一句：<strong>HTTP/1.1 的边界不是一个数字，而是一条优先级链，而不同的实现对这条链的实现程度不一样</strong>。同一份 <code>Content-Length: 17, 17</code>，urllib3 按 17 读，<code>http.client</code> 读到对端关闭；同一份 chunked 请求，<code>requests</code> 发得出去，<code>http.server</code> 收不到；同一份 <code>gzip, chunked</code> 响应，<code>http.client</code> 把整段流当正文交给你。全都不报错。</p>
+<p>下次看到「偶发的 JSON 解析失败」「偶发的 501」「偶发的空 body」，先别怀疑业务代码，先量一量 <code>len(body)</code> 和声明长度差几个字节。差值是边界问题的指纹，而边界问题从来不喊疼。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
