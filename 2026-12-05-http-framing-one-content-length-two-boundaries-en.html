@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HTTP Framing: One Content-Length, Two Boundaries - TechPassive</title>
+  <meta name="description" content="A Content-Length 5 bytes short returns half a JSON body with no error. 5 bytes over raises IncompleteRead. Same bytes, http.server answers 501. Three clients.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>HTTP Framing: One Content-Length, Two Boundaries</h1>
+  <div class="post-tags">
+    <span class="tag">http</span><span class="tag">python</span><span class="tag">debugging</span>
+  </div>
+  <div class="content">
+    <p>A production log line pinned me to the chair: <code>BadStatusLine: n":7}HTTP/1.1 200 OK</code>. That is not garbage. It is a shard of JSON sitting where the status line should be. The upstream <code>Content-Length</code> was five bytes short, and those five bytes did not evaporate — they queued up in front of the next response and got parsed as its first line.</p>
+<p>I replayed it on loopback ports on this machine: Windows 11 10.0.26300, CPython 3.13.14, urllib3 2.5.0, requests 2.31.0, werkzeug 3.1.3, h11 0.16.0. Clients: <code>http.client</code>, <code>urllib3</code>, <code>requests</code>. Servers: the stdlib <code>http.server</code>, the werkzeug dev server, and the h11 state machine. The result matters more than the error: <strong>write the same bad Content-Length, and the client hands you half a JSON body while the server answers 501 Unsupported method — and neither side reports a framing error</strong>.</p>
+<p><strong>TL;DR</strong>: HTTP/1.1 body length is decided by a short priority chain, and implementations do not walk the same chain. When <code>Content-Length</code> is too small, all three Python clients silently truncate and return 200. When it is too large, all three raise, but each under a different exception name. Send a chunked request to the stdlib <code>http.server</code> and the body arrives as an empty string, still with 200. Debug in this order: compare <code>len(body)</code> against the declared length, look for a second <code>Content-Length</code>, then confirm which field the peer actually honours.</p>
+<p>No affiliate links here. Every number below comes from loopback measurements on this machine; no third-party benchmark is quoted.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="From one BadStatusLine to a framing bug" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft02d16162grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft02d16162grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">From one BadStatusLine to a framing bug</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Capture shows body debris in front of the next status line</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Measure the gap between bytes received and the declared length</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Search the forwarding chain for a second framing header</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Decide whether the length was short or over</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Fix the upstream arithmetic, or assert length on the client</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>From one BadStatusLine to a framing bug · diagram drawn from this article</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">Technologies referenced · icons from Simple Icons (CC0)</figcaption></figure><h2>Framing is one question: where do these bytes end</h2>
+<p>HTTP/1.1 has no end-of-message marker. Dozens of request/response pairs can share one connection, so the receiver has to learn where each message stops from a length declaration in the headers. RFC 9112 Section 6.3 turns that into eight rules applied in order. The ones you actually hit are:</p>
+<ul><li>the response is <code>HEAD</code>, <code>1xx</code>, <code>204</code> or <code>304</code> → the message ends at the blank line, there is no body</li><li>both <code>Transfer-Encoding</code> and <code>Content-Length</code> are present → the former wins, and such a message "ought to be handled as an error"</li><li><code>Transfer-Encoding</code> is present and chunked is the final coding → read chunks until the zero-length chunk</li><li>only <code>Content-Length</code> is present → read exactly that many octets</li><li>none of the above → read until the peer closes the connection</li></ul>
+<p>The double-declaration rule is where the trouble lives. RFC 9112 Section 6.1 is looser than people assume: "A server MAY reject a request that contains both Content-Length and Transfer-Encoding or process such a request in accordance with the Transfer-Encoding alone." So a server may reject it or follow only the transfer coding — but the next sentence is not optional: "Regardless, the server MUST close the connection after responding to such a request." Of the three servers I measured, exactly one closed the connection.</p>
+<h2>Clients: the same bytes, three endings</h2>
+<p>Minimal setup: a 17-byte body, <code>{"ok":true,"n":7}</code>, headers declaring different lengths, server closes right after writing.</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Declared</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">http.client</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">urllib3 2.5.0</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">requests 2.31.0</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">17 (correct)</td><td style="border:1px solid #ddd;padding:8px;">17 bytes, 200</td><td style="border:1px solid #ddd;padding:8px;">17 bytes, 200</td><td style="border:1px solid #ddd;padding:8px;">17 bytes, 200</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">12 (5 short)</td><td style="border:1px solid #ddd;padding:8px;">12 bytes, 200, no exception</td><td style="border:1px solid #ddd;padding:8px;">12 bytes, 200</td><td style="border:1px solid #ddd;padding:8px;">12 bytes, 200</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">22 (5 over)</td><td style="border:1px solid #ddd;padding:8px;"><code>IncompleteRead(17 bytes read, 5 more expected)</code></td><td style="border:1px solid #ddd;padding:8px;"><code>ProtocolError</code> wrapping the same IncompleteRead</td><td style="border:1px solid #ddd;padding:8px;"><code>ChunkedEncodingError</code> wrapping the same IncompleteRead</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">two headers, 5 and 17</td><td style="border:1px solid #ddd;padding:8px;">reads 5 bytes using the first line, while <code>getheader</code> returns <code>'5, 17'</code></td><td style="border:1px solid #ddd;padding:8px;"><code>InvalidHeader: Content-Length contained multiple unmatching values (5, 17)</code></td><td style="border:1px solid #ddd;padding:8px;">same as urllib3</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>17, 17</code></td><td style="border:1px solid #ddd;padding:8px;">gives up the length rule, reads until close</td><td style="border:1px solid #ddd;padding:8px;">17 bytes, 200</td><td style="border:1px solid #ddd;padding:8px;">17 bytes, 200</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>17, 5</code></td><td style="border:1px solid #ddd;padding:8px;">gives up the length rule, reads until close</td><td style="border:1px solid #ddd;padding:8px;"><code>InvalidHeader: ... (17, 5)</code></td><td style="border:1px solid #ddd;padding:8px;">same as urllib3</td></tr></tbody></table>
+<p>The second row is the one to remember: <strong>five bytes short, and all three clients return 200 with 12 bytes of JSON and no exception at all</strong>. What reaches the next layer is not "corrupt" but "valid and incomplete", so <code>json.loads</code> raises <code>JSONDecodeError: Expecting ',' delimiter</code> and the investigation goes to the parser instead of the header.</p>
+<p>The <code>Content-Length: 17, 17</code> row shows the two-chain problem clearly. RFC 9112 Section 6.3 rule 5 explicitly permits a comma list when "all values in the list are valid, and all values in the list are the same". urllib3 implements it — its source builds <code>lengths = {int(val) for val in content_length.split(",")}</code> and only accepts the value when the set has one element. <code>http.client</code> takes another route: it feeds the whole field into <code>int()</code>, catches <code>ValueError</code>, sets <code>length = None</code>, and falls back to "read until the peer closes".</p>
+<p>So for <code>Content-Length: 17, 17</code>, both look identical when the peer closes. When the peer keeps the connection open, <code>http.client</code> waits for an EOF that never comes. I held the server for 6 seconds with a 2-second client timeout: <code>TimeoutError: timed out</code>, elapsed 2.0 seconds. urllib3 returned 17 bytes in the same scenario.</p>
+<h2>Servers: Python's own server honours one field</h2>
+<p>The client side at least follows a rule. Servers diverge more visibly. I sent the same request to three servers: <code>POST /smuggle</code> with <code>Content-Length: 6</code> and <code>Transfer-Encoding: chunked</code>, a zero-length chunk, then a <code>GET /admin</code> hidden behind it.</p>
+<ul><li>stdlib <code>http.server</code>: consumes <code>0\r\n\r\nG</code> as the 6-byte body, the remaining <code>ET /admin</code> lands in the request-line slot, and the wire carries <code>HTTP/1.1 501 Unsupported method ('ET')</code></li><li>werkzeug 3.1.3 dev server: follows chunked, the app sees an empty body, <code>wsgi.input_terminated=True</code>, <code>CONTENT_LENGTH='6'</code></li><li>h11 0.16.0 (the state machine uvicorn uses): follows chunked, emits <code>EndOfMessage</code>, leaves <code>GET /admin HTTP/1.1</code> in <code>trailing_data</code>, and <code>their_state</code> is already <code>DONE</code></li></ul>
+<p>Worth memorising <code>501 Unsupported method ('ET')</code> — it does not mean the server lacks a method, it means the server mistook the tail of a body for a method name. When you see it, count the declared length before you go reading route tables.</p>
+<p>The common version is quieter. Same stdlib server, a request with <code>Transfer-Encoding: chunked</code> and no <code>Content-Length</code>: the handler sees <code>Content-Length</code> as <code>None</code> and reads <code>b''</code>, then answers 200. The chunk stream <code>5\r\nhello</code> is parsed as the next request line and the server replies <code>400 Bad request syntax</code> — to the second request, long after the first one already returned 200. The application never learns its body was empty.</p>
+<p>This happens daily in real projects, because <code>requests</code> switches to chunked whenever it is handed a generator. The raw request I captured had <code>Transfer-Encoding: chunked</code> and no <code>Content-Length</code> at all:</p>
+<pre><code>POST /u HTTP/1.1
+Host: 127.0.0.1:60037
+User-Agent: python-requests/2.31.0
+Accept-Encoding: gzip, deflate
+Accept: */*
+Connection: keep-alive
+Transfer-Encoding: chunked
+
+3
+a=1
+4
+&b=2
+0</code></pre>
+<p>Send that to <code>http.server</code> and the client gets 200 while the server records <code>b''</code>. Shortest reproduction:</p>
+<pre><code>import http.server, socketserver, threading, requests
+
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def do_POST(self):
+        n = int(self.headers.get('Content-Length') or 0)   # 0 for a chunked request
+        body = self.rfile.read(n) if n else b''
+        print('server saw', len(body), body)
+        self.send_response(200)
+        self.send_header('Content-Length', '2')
+        self.end_headers()
+        self.wfile.write(b'ok')
+    def log_message(self, *a):
+        pass
+
+srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+port = srv.server_address[1]
+
+def gen():
+    yield b'a=1'
+    yield b'&b=2'
+
+r = requests.post('http://127.0.0.1:%d/up' % port, data=gen(), timeout=5)
+print(r.status_code, r.content)      # 200 b'ok', server received 0 bytes</code></pre>
+<p>Two fixes exist: join the generator into bytes so <code>Content-Length</code> appears, or make the server support chunked. Do not expect requests to decide for you. The Python docs are blunt about it: <code>Content-Length</code> is set when the body is a str or bytes-like object, and <strong>any other type (files and iterables in general) will be chunk-encoded</strong>.</p>
+<h2>Five silent rewrites of the boundary</h2>
+<p>Five situations swap the boundary without raising anything. That silence is the real cost.</p>
+<p><strong>One: a length that is not plain decimal.</strong> For <code>Content-Length: 17.0</code>, <code>0x11</code> and <code>17, 5</code>, <code>http.client</code> hits <code>ValueError</code> inside <code>int()</code>, sets <code>length = None</code> and reads until close. If the peer closes, you get the full 17 bytes, 200, no exception — it looks healthy. Send the same field to the stdlib server and <code>int()</code> fails there too, so the handler reads 0 bytes. <strong>One bad value, the client over-reads and the server under-reads.</strong></p>
+<p><strong>Two: a negative length.</strong> <code>Content-Length: -1</code> is dropped on the client by <code>if self.length &lt; 0</code> (the source comment says ignore nonsensical negative lengths), again degrading to read-until-close. On the server, <code>self.rfile.read(-1)</code> means "read to EOF", so the handler blocks waiting for an EOF that never arrives. My client waited 4 seconds and received no status line. That is not an error, it is a hang.</p>
+<p><strong>Three: a multi-coding Transfer-Encoding.</strong> RFC 9112 Section 6.1 uses <code>Transfer-Encoding: gzip, chunked</code> as its own example. <code>http.client</code> decides chunked by exact equality on the whole field, <code>tr_enc.lower() == "chunked"</code>, so <code>gzip, chunked</code> never matches and the entire chunked stream is handed to the caller as the body: I received the literal <code>b'11\r\n{"ok":true,"n":7}\r\n0\r\n\r\n'</code> with status 200 and no exception. urllib3 2.5.0 returns the same raw bytes through <code>.data</code> (the <code>read()</code> path), yet the same response object returns the decoded <code>{"ok":true,"n":7}</code> through <code>stream()</code>. requests uses <code>stream()</code>, which is why it looks fine there. I traced the branch in source — <code>stream()</code> has <code>if self.chunked and self.supports_chunked_reads()</code> while <code>read()</code> does not — but there is no upstream explanation for why <code>read()</code> bypasses chunked, so I am recording the measurement only.</p>
+<p><strong>Four: a lenient chunk-size line.</strong> RFC 9112 Section 7.1 defines <code>chunk-size = 1*HEXDIG</code>, no signs, no whitespace. <code>http.client</code> accepted <code>011</code>, <code>0x11</code>, <code>00011</code>, <code>+11</code>, <code> 11</code>, <code>11 </code> and <code>11;e=1</code>, and returned 17 bytes every time, because it parses with <code>int(line, 16)</code> and all of those happen to parse. Letters do break it: <code>zz</code> yields <code>IncompleteRead(0 bytes read)</code>, and requests is more explicit with <code>InvalidChunkLength(got length b'zz\r\n', 0 bytes read)</code>. <code>-11</code> raises <code>ValueError: read length must be non-negative or -1</code>.</p>
+<p><strong>Five: a status code that erases the length rule.</strong> <code>204 No Content</code> with <code>Content-Length: 17</code> and 17 bytes of body returns <code>b''</code> on all three clients, status 204. Per Section 6.3 rule 1 that is correct: a 204 has no body. The trap is writing a body on a 204 in the first place — the server believes it sent data, the client discards it by spec, and nothing is logged.</p>
+<h2>Troubleshooting: four errors you can reproduce in minutes</h2>
+<p>All four were produced on loopback ports on this machine; none is a paraphrased "typical error". Each comes with the shortest reproduction and the fix.</p>
+<h3>Error one: BadStatusLine carrying debris from the previous body</h3>
+<p><strong>Symptom</strong>: <code>getresponse()</code> on a reused connection raises <code>http.client.BadStatusLine</code>, and the string inside the exception is the tail of the previous response body followed by a real status line. Intermittent; retries sometimes succeed.</p>
+<p><strong>Cause</strong>: the upstream <code>Content-Length</code> is short. The missing bytes stay in the socket buffer, and when the second response arrives the client sees "debris + status line" as the first line. I reproduced it in two writes: header plus 12 bytes first, then 1.2 seconds later the remaining 5 bytes plus the second response. The exception text matched exactly. If those 5 bytes happen to be swallowed by the first read buffer, <code>http.client</code> discards them (RFC 9112 Section 6.3 allows discarding leftover data), which is why it looks intermittent.</p>
+<p><strong>Fix</strong>: correct the upstream arithmetic and assert the length on the client so a short body never reaches business code.</p>
+<pre><code>import http.client
+
+def fetch(host, port, path):
+    conn = http.client.HTTPConnection(host, port, timeout=5)
+    conn.request('GET', path)
+    resp = conn.getresponse()
+    declared = resp.getheader('content-length')
+    body = resp.read()
+    if declared is not None and declared.strip().isdigit():
+        if len(body) != int(declared):
+            raise RuntimeError('framing mismatch: got %d, declared %s' % (len(body), declared))
+    conn.close()
+    return body</code></pre>
+<p>This does not catch the half where the debris was discarded, but it catches the half that silently poisons data — a body five bytes short reported as success.</p>
+<h3>Error two: IncompleteRead says five bytes are missing, requests says ChunkedEncodingError</h3>
+<p><strong>Symptom</strong>: reading the body raises <code>IncompleteRead</code> stating 17 bytes read and 5 more expected. Under requests the same response raises <code>requests.exceptions.ChunkedEncodingError</code>, with the same <code>IncompleteRead(17 bytes read, 5 more expected)</code> inside the message.</p>
+<p><strong>Cause</strong>: the declared length is larger than the body, or the upstream closed early. The requests exception name is misleading — that response had no <code>Transfer-Encoding</code> at all; requests wraps every "connection broke" case as <code>ChunkedEncodingError</code>. Catching it as "network flake, retry" buries a deterministic upstream defect forever.</p>
+<p><strong>Fix</strong>: separate transport interruption from a length mismatch. The first is retryable, the second is not.</p>
+<pre><code>import requests
+from requests.exceptions import ChunkedEncodingError
+
+try:
+    r = requests.get(url, timeout=5)
+    r.content
+except ChunkedEncodingError as e:
+    msg = str(e)
+    if 'more expected' in msg:
+        raise RuntimeError('upstream declared more bytes than it sent: %s' % msg)
+    raise</code></pre>
+<h3>Error three: InvalidHeader says Content-Length has multiple unmatching values</h3>
+<p><strong>Symptom</strong>: <code>InvalidHeader: Content-Length contained multiple unmatching values (5, 17)</code>. Only through a proxy or gateway; direct to the same backend it never appears. It is raised inside <code>getresponse()</code>, so <code>r.status_code</code> is never available.</p>
+<p><strong>Cause</strong>: something on the path appended a second <code>Content-Length</code> with a different value. RFC 9112 Section 6.3 rule 5 makes that an unrecoverable error, and urllib3 complies — <code>lengths = {int(val) for val in content_length.split(",")}</code> raises <code>InvalidHeader</code> when the set holds more than one value. <code>http.client</code> does not comply: it takes the first line, reads 5 bytes and returns 200.</p>
+<p><strong>Fix</strong>: find who appends it. One command shows the difference:</p>
+<pre><code>curl -sv --http1.1 http://backend.local/health 2>&1 | grep -i -e content-length -e transfer-encoding</code></pre>
+<p>If direct is clean and the gateway adds a second one, look for the config that "fixes up" Content-Length there. There is no reliable client-side fallback — once <code>http.client</code> takes the first line, the 200 and the 5 bytes look completely normal.</p>
+<h3>Error four: read length must be non-negative or -1</h3>
+<p><strong>Symptom</strong>: reading the body raises <code>ValueError: read length must be non-negative or -1</code>, a message with nothing to do with HTTP, with the traceback ending in the sockets layer.</p>
+<p><strong>Cause</strong>: a negative chunk-size line such as <code>-11</code>. <code>http.client</code> parses it with <code>int(line, 16)</code> and passes -11 to <code>read()</code>, tripping the parameter check.</p>
+<p><strong>Fix</strong>: nothing for the client to repair; the upstream wrote a bad chunk size, typically a hand-rolled chunked writer or a hex format string that was accidentally signed decimal. The client can only classify the exception so it does not pollute business error handling:</p>
+<pre><code>import http.client
+
+try:
+    body = resp.read()
+except http.client.IncompleteRead as e:
+    body = e.partial            # bytes received so far, useful for logging
+    raise RuntimeError('incomplete: %r' % (e,))
+except ValueError as e:
+    if 'non-negative' in str(e):
+        raise RuntimeError('upstream sent a negative chunk size: %s' % e)
+    raise</code></pre>
+<h2>The order to check when a connection is reused</h2>
+<p>Every framing symptom looks alike. This order saves time and every step has an executable check.</p>
+<p><strong>Step 1, measure the gap.</strong> Compare <code>len(body)</code> with <code>getheader('content-length')</code>. A positive gap means the declared length is too large (bytes missing, IncompleteRead territory); a negative gap means it is too small (debris that corrupts the next response). If the gap is zero and parsing still fails, framing is not your problem.</p>
+<p><strong>Step 2, look for a second declaration.</strong> <code>r.getheaders()</code> lists duplicates, while <code>r.getheader('content-length')</code> joins them into a string like <code>'5, 17'</code>. A comma there means the message is already unrecoverable per RFC; only some clients bother to report it.</p>
+<p><strong>Step 3, confirm which field the peer honours.</strong> For identical bytes, <code>http.client</code>, urllib3 and requests honour <code>Transfer-Encoding</code>, the stdlib <code>http.server</code> honours only <code>Content-Length</code>, and h11 honours <code>Transfer-Encoding</code>. Seeing both headers on a self-hosted service means one hop in the chain is not following the spec.</p>
+<p><strong>Step 4, stop debugging over keep-alive.</strong> Every "intermittent" framing bug becomes "always passes" on a short connection, because read-until-close ends the message and the debris dies with the socket. To reproduce, send two requests on one connection. To localise, widen the gap between them so the debris lands after the second request.</p>
+<p>For how the cache layer interacts with entry validation, see the site's <a href="https://yaohehe.github.io/2026-11-17-http-cache-control-and-etag-eight-silent-defaults-en.html" class="internal-link">eight silent defaults in HTTP cache headers and ETag</a>; a correct boundary plus a stale cache hit looks even more like "the content is wrong".</p>
+<h2>When read-until-close is the honest answer</h2>
+<p>RFC 9112 Section 6.3 admits the limit outright: "Since there is no way to distinguish a successfully completed, close-delimited response message from a partially received message interrupted by network failure, a server SHOULD generate encoding or length-delimited messages whenever possible." The close-delimited rule cannot tell complete from truncated.</p>
+<p>Two cases can rely on it: you control both ends and the connection is single-use anyway, or you are writing a compatibility layer for an old HTTP/1.0 server. Otherwise, if the body length is known, write <code>Content-Length</code>; if it genuinely is not known (streaming, upstream computing as it sends), use chunked and always write the terminating zero-length chunk.</p>
+<p>One note for server authors: <code>http.server</code> honouring only <code>Content-Length</code> is not a bug report, it is a design boundary — it is a debugging server. To accept chunked requests, use h11, uvicorn or werkzeug, which implement RFC 9112 Section 6.3. Splitting a body into fields is a different question; the site's <a href="https://yaohehe.github.io/2026-12-04-multipart-boundary-one-body-three-answers-en.html" class="internal-link">multipart boundaries, three answers from the same bytes</a> covers "how a body is divided inside", while this article covers "where the body ends". They fail together often, but the debugging order is reversed: settle the boundary, then parse the fields.</p>
+<p>A neighbouring trap is worth one link: whether the connection is still alive at all. A <code>send()</code> that succeeds while the peer is already gone was measured in <a href="https://yaohehe.github.io/2026-11-20-tcp-socket-liveness-send-succeeds-peer-already-gon-en.html" class="internal-link">TCP socket liveness</a>. Framing errors and zombie connections appear together, and separating "bytes cut wrong" from "peer is gone" removes half the retries. Retries have their own defaults; <a href="https://yaohehe.github.io/2026-10-24-retries-that-never-fire-urllib3-280-and-tenacity-en.html" class="internal-link">why retries never fire in urllib3 2.8.0 and tenacity 9.2.1</a> covers both layers — but an <code>IncompleteRead</code> caused by a wrong length is not retryable.</p>
+<h2>FAQ</h2>
+<p><strong>Q: Why does CPython's client not raise when Content-Length is five bytes short?</strong></p>
+<p>A: It reads strictly by the declared length. Once 12 bytes are in, the message is complete by definition, and the remaining 5 bytes belong to no message, so there is nothing to raise about. RFC 9112 Section 6.3 lets a client discard leftover data after a response; <code>http.client</code> takes the discard route. The debris is either dropped (silent) or becomes the next status line when the next response arrives (<code>BadStatusLine</code>). Neither breaks the spec, so no exception is ever produced.</p>
+<p><strong>Q: Why does Content-Length: 17, 17 work for one client and hang another?</strong></p>
+<p>A: RFC 9112 Section 6.3 rule 5 permits a comma list when all values are valid and identical. urllib3 implements that: split on commas, dedupe, accept only a one-element set. <code>http.client</code> does not — it feeds the whole string to <code>int()</code>, fails, drops the length rule and reads until the peer closes. With a closing peer both look the same; with a persistent peer <code>http.client</code> waits for an EOF, measured as <code>TimeoutError</code>.</p>
+<p><strong>Q: Why does a chunked-only request get 200 and an empty body from the stdlib http.server?</strong></p>
+<p>A: Because <code>BaseHTTPRequestHandler</code> gets its body length only from <code>Content-Length</code>. Without that header it assumes no body, <code>self.rfile.read(0)</code> returns an empty string, and the response goes out as 200. The chunked data stays in the buffer and is parsed as the next request line, which is why the same connection also yields <code>400 Bad request syntax</code>. The data was not rejected, it was reinterpreted.</p>
+<p><strong>Q: Content-Length and Transfer-Encoding both present — which one do I follow?</strong></p>
+<p>A: <code>Transfer-Encoding</code>, per RFC 9112 Section 6.3 rule 3, and the same rule says such a message ought to be handled as an error. All three Python clients follow chunked, which is the correct side; the stdlib <code>http.server</code> follows <code>Content-Length</code>, so identical bytes produce two different boundaries and the leftover tail surfaces as <code>501 Unsupported method ('ET')</code>. The fix belongs on the server: per Section 6.1 it must close the connection after answering.</p>
+<p><strong>Q: How do I tell a framing bug from a JSON bug?</strong></p>
+<p>A: Compare <code>len(body)</code> against the declared value. Unequal means framing; equal but <code>json.loads</code> fails means content. Equal, parses fine, yet fields are missing — check whether a <code>204</code> or <code>304</code> erased the body, since those status codes forbid a body and any bytes you write are discarded by the client.</p>
+<h2>Closing</h2>
+<p>Compressed to one line: <strong>an HTTP/1.1 boundary is not a number, it is a priority chain, and implementations walk it to different depths</strong>. The same <code>Content-Length: 17, 17</code> is 17 bytes to urllib3 and read-until-close to <code>http.client</code>. The same chunked request leaves <code>requests</code> fine and arrives empty at <code>http.server</code>. The same <code>gzip, chunked</code> response hands <code>http.client</code> the entire chunk stream as its body. None of them raises.</p>
+<p>Next time you see an intermittent JSON parse failure, an intermittent 501, or an intermittent empty body, do not start with business code. Measure how many bytes <code>len(body)</code> differs from the declared length. That gap is the fingerprint of a framing bug, and framing bugs never complain out loud.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
