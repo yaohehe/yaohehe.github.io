@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>uv sync 会删掉什么：锁文件、环境、缓存三层 - TechPassive</title>
+  <meta name="description" content="uv 把依赖拆成四层：pyproject 只写约束、uv.lock 记下所有平台的解、.venv 是当前平台的投影、缓存存的是安装包字节。哪一层在什么时候动，决定了 uv sync 会删掉什么、--frozen 又会放过什么。uv 0.12.10 实测十四条语义，附六个报错原文与处置，以及锁为什么不会自己过期。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>uv sync 删掉你 pip 装的包：三层里哪一层说了算</h1>
+  <div class="post-tags">
+    <span class="tag">uv</span><span class="tag">pip</span><span class="tag">依赖管理</span>
+  </div>
+  <div class="content">
+    <p>我实际测试的顺序很简单：在一个已经用 <code>uv pip install requests==2.31.0</code> 装进四个包的项目里跑一次 <code>uv sync</code>，屏幕上出现四行 <code>Uninstalled</code>；同样的事情换成 pip 做，<code>six</code> 安安稳稳留在 <code>site-packages</code> 里。两边都是「按清单装依赖」，答案却相反 —— 差别不在谁更激进，而在它们对「一个环境应该长什么样」的定义不同。</p>
+<p>uv 把这件事拆成了四层。<code>pyproject.toml</code> 只写允许的版本范围；<code>uv.lock</code> 记下所有平台上会解出什么；<code>.venv</code> 是这份解在当前平台上的投影；缓存存的是安装包的字节。混在一起看，就会得出「我明明装了怎么没了」「我明明改了怎么没生效」这两类结论。本文把四层逐层拆开，数字全部来自本机实测（uv 0.12.10 / CPython 3.12.14 / Windows 11 10.0.26300），官方口径另标出处，版本号按截至发稿的情况写。</p>
+<p><strong>TL;DR</strong>：pip 把 requirements.txt 当成「要装的东西」，装完就收工；uv 把 uv.lock 当成「所有平台上会解出什么」，装完只是把它投影一次。所以 <code>uv sync</code> 默认是精确同步，不在锁里的发行版会被卸掉；<code>--frozen</code> 完全不检查 pyproject，改了依赖也照样绿灯；锁文件不会因为新版本发布而过期，只有约束把旧版本排除掉它才动。判据一句话：看 <code>uv.lock</code> 的 sha1 有没有变，比看 <code>uv sync</code> 打印了什么可靠。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="流程示意" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft38870808grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft38870808grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">流程示意</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">pyproject 只写约束</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">uv lock 解出所有平台</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">uv.lock 进版本库</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">uv sync 按当前平台投影</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">.venv 只是结果</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>流程示意 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#FCC624" role="img" aria-label="Linux" style="flex:none;"><path d="M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.424.424 0 00-.11.135c-.26.268-.45.6-.663.839-.199.199-.485.267-.797.4-.313.136-.658.269-.864.68-.09.189-.136.394-.132.602 0 .199.027.4.055.536.058.399.116.728.04.97-.249.68-.28 1.145-.106 1.484.174.334.535.47.94.601.81.2 1.91.135 2.774.6.926.466 1.866.67 2.616.47.526-.116.97-.464 1.208-.946.587-.003 1.23-.269 2.26-.334.699-.058 1.574.267 2.577.2.025.134.063.198.114.333l.003.003c.391.778 1.113 1.132 1.884 1.071.771-.06 1.592-.536 2.257-1.306.631-.765 1.683-1.084 2.378-1.503.348-.199.629-.469.649-.853.023-.4-.2-.811-.714-1.376v-.097l-.003-.003c-.17-.2-.25-.535-.338-.926-.085-.401-.182-.786-.492-1.046h-.003c-.059-.054-.123-.067-.188-.135a.357.357 0 00-.19-.064c.431-1.278.264-2.55-.173-3.694-.533-1.41-1.465-2.638-2.175-3.483-.796-1.005-1.576-1.957-1.56-3.368.026-2.152.236-6.133-3.544-6.139zm.529 3.405h.013c.213 0 .396.062.584.198.19.135.33.332.438.533.105.259.158.459.166.724 0-.02.006-.04.006-.06v.105a.086.086 0 01-.004-.021l-.004-.024a1.807 1.807 0 01-.15.706.953.953 0 01-.213.335.71.71 0 00-.088-.042c-.104-.045-.198-.064-.284-.133a1.312 1.312 0 00-.22-.066c.05-.06.146-.133.183-.198.053-.128.082-.264.088-.402v-.02a1.21 1.21 0 00-.061-.4c-.045-.134-.101-.2-.183-.333-.084-.066-.167-.132-.267-.132h-.016c-.093 0-.176.03-.262.132a.8.8 0 00-.205.334 1.18 1.18 0 00-.09.4v.019c.002.089.008.179.02.267-.193-.067-.438-.135-.607-.202a1.635 1.635 0 01-.018-.2v-.02a1.772 1.772 0 01.15-.768c.082-.22.232-.406.43-.533a.985.985 0 01.594-.2zm-2.962.059h.036c.142 0 .27.048.399.135.146.129.264.288.344.465.09.199.14.4.153.667v.004c.007.134.006.2-.002.266v.08c-.03.007-.056.018-.083.024-.152.055-.274.135-.393.2.012-.09.013-.18.003-.267v-.015c-.012-.133-.04-.2-.082-.333a.613.613 0 00-.166-.267.248.248 0 00-.183-.064h-.021c-.071.006-.13.04-.186.132a.552.552 0 00-.12.27.944.944 0 00-.023.33v.015c.012.135.037.2.08.334.046.134.098.2.166.268.01.009.02.018.034.024-.07.057-.117.07-.176.136a.304.304 0 01-.131.068 2.62 2.62 0 01-.275-.402 1.772 1.772 0 01-.155-.667 1.759 1.759 0 01.08-.668 1.43 1.43 0 01.283-.535c.128-.133.26-.2.418-.2zm1.37 1.706c.332 0 .733.065 1.216.399.293.2.523.269 1.052.468h.003c.255.136.405.266.478.399v-.131a.571.571 0 01.016.47c-.123.31-.516.643-1.063.842v.002c-.268.135-.501.333-.775.465-.276.135-.588.292-1.012.267a1.139 1.139 0 01-.448-.067 3.566 3.566 0 01-.322-.198c-.195-.135-.363-.332-.612-.465v-.005h-.005c-.4-.246-.616-.512-.686-.71-.07-.268-.005-.47.193-.6.224-.135.38-.271.483-.336.104-.074.143-.102.176-.131h.002v-.003c.169-.202.436-.47.839-.601.139-.036.294-.065.466-.065zm2.8 2.142c.358 1.417 1.196 3.475 1.735 4.473.286.534.855 1.659 1.102 3.024.156-.005.33.018.513.064.646-1.671-.546-3.467-1.089-3.966-.22-.2-.232-.335-.123-.335.59.534 1.365 1.572 1.646 2.757.13.535.16 1.104.021 1.67.067.028.135.06.205.067 1.032.534 1.413.938 1.23 1.537v-.043c-.06-.003-.12 0-.18 0h-.016c.151-.467-.182-.825-1.065-1.224-.915-.4-1.646-.336-1.77.465-.008.043-.013.066-.018.135-.068.023-.139.053-.209.064-.43.268-.662.669-.793 1.187-.13.533-.17 1.156-.205 1.869v.003c-.02.334-.17.838-.319 1.35-1.5 1.072-3.58 1.538-5.348.334a2.645 2.645 0 00-.402-.533 1.45 1.45 0 00-.275-.333c.182 0 .338-.03.465-.067a.615.615 0 00.314-.334c.108-.267 0-.697-.345-1.163-.345-.467-.931-.995-1.788-1.521-.63-.4-.986-.87-1.15-1.396-.165-.534-.143-1.085-.015-1.645.245-1.07.873-2.11 1.274-2.763.107-.065.037.135-.408.974-.396.751-1.14 2.497-.122 3.854a8.123 8.123 0 01.647-2.876c.564-1.278 1.743-3.504 1.836-5.268.048.036.217.135.289.202.218.133.38.333.59.465.21.201.477.335.876.335.039.003.075.006.11.006.412 0 .73-.134.997-.268.29-.134.52-.334.74-.4h.005c.467-.135.835-.402 1.044-.7zm2.185 8.958c.037.6.343 1.245.882 1.377.588.134 1.434-.333 1.791-.765l.211-.01c.315-.007.577.01.847.268l.003.003c.208.199.305.53.391.876.085.4.154.78.409 1.066.486.527.645.906.636 1.14l.003-.007v.018l-.003-.012c-.015.262-.185.396-.498.595-.63.401-1.746.712-2.457 1.57-.618.737-1.37 1.14-2.036 1.191-.664.053-1.237-.2-1.574-.898l-.005-.003c-.21-.4-.12-1.025.056-1.69.176-.668.428-1.344.463-1.897.037-.714.076-1.335.195-1.814.12-.465.308-.797.641-.984l.045-.022zm-10.814.049h.01c.053 0 .105.005.157.014.376.055.706.333 1.023.752l.91 1.664.003.003c.243.533.754 1.064 1.189 1.637.434.598.77 1.131.729 1.57v.006c-.057.744-.48 1.148-1.125 1.294-.645.135-1.52.002-2.395-.464-.968-.536-2.118-.469-2.857-.602-.369-.066-.61-.2-.723-.4-.11-.2-.113-.602.123-1.23v-.004l.002-.003c.117-.334.03-.752-.027-1.118-.055-.401-.083-.71.043-.94.16-.334.396-.4.69-.533.294-.135.64-.202.915-.47h.002v-.002c.256-.268.445-.601.668-.838.19-.201.38-.336.663-.336zm7.159-9.074c-.435.201-.945.535-1.488.535-.542 0-.97-.267-1.28-.466-.154-.134-.28-.268-.373-.335-.164-.134-.144-.333-.074-.333.109.016.129.134.199.2.096.066.215.2.36.333.292.2.68.467 1.167.467.485 0 1.053-.267 1.398-.466.195-.135.445-.334.648-.467.156-.136.149-.267.279-.267.128.016.034.134-.147.332a8.097 8.097 0 01-.69.468zm-1.082-1.583V5.64c-.006-.02.013-.042.029-.05.074-.043.18-.027.26.004.063 0 .16.067.15.135-.006.049-.085.066-.135.066-.055 0-.092-.043-.141-.068-.052-.018-.146-.008-.163-.065zm-.551 0c-.02.058-.113.049-.166.066-.047.025-.086.068-.14.068-.05 0-.13-.02-.136-.068-.01-.066.088-.133.15-.133.08-.031.184-.047.259-.005.019.009.036.03.03.05v.02h.003z"/></svg><span>Linux</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>四层各自回答一个问题</h2>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">层</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">载体</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">回答的问题</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">谁在什么时候改它</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">需求</td><td style="border:1px solid #ddd;padding:8px;"><code>pyproject.toml</code></td><td style="border:1px solid #ddd;padding:8px;">允许装哪些版本</td><td style="border:1px solid #ddd;padding:8px;">人写</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">解</td><td style="border:1px solid #ddd;padding:8px;"><code>uv.lock</code></td><td style="border:1px solid #ddd;padding:8px;">所有标记下会解出什么</td><td style="border:1px solid #ddd;padding:8px;"><code>uv lock</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">投影</td><td style="border:1px solid #ddd;padding:8px;"><code>.venv</code></td><td style="border:1px solid #ddd;padding:8px;">当前平台实际装了哪些发行版</td><td style="border:1px solid #ddd;padding:8px;"><code>uv sync</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">字节</td><td style="border:1px solid #ddd;padding:8px;">缓存目录</td><td style="border:1px solid #ddd;padding:8px;">安装包从哪来</td><td style="border:1px solid #ddd;padding:8px;">下载或命中缓存</td></tr></tbody></table>
+<p>这张表看着平淡，但每一行的「谁在什么时候改」都是独立的。把第四层当成第三层，就会出现「删了 <code>.venv</code> 以为要重新下载」；把第二层当成第一层，就会出现「改了 pyproject 以为环境会跟着变」。下面六条实测，全是这两类误判的具体形态。</p>
+<h2>一：uv.lock 记的是所有平台的解，不是一个环境的清单</h2>
+<p>我只在 pyproject 里写了一行 <code>numpy==2.1.0</code>，<code>uv lock</code> 之后锁文件是 12,328 字节、59 行。里面 numpy 这一段挂着 <strong>37 个 wheel 加 1 个 sdist</strong>，每个都带 sha256：macosx 15 个、manylinux 8 个、musllinux 8 个、win_amd64 3 个、win32 3 个，覆盖 cp311 到 cp313。这些二进制加起来约 467 MB，锁文件只用 12 KB 就把它们全描述完了。</p>
+<p>官方文档在结构页里写得很直白：<code>uv.lock</code> 是 *universal* 或 *cross-platform* 锁文件，捕获的是「在所有可能的 Python 标记（操作系统、架构、Python 版本）下会被安装的包」。这跟 requirements.txt 是两个物种 —— 后者只记 <code>名字==版本</code>，具体装哪个 wheel 是 pip 在目标机器上当场决定的。所以一条依赖在锁里膨胀成几十条 wheel 记录，不是 uv 啰嗦，是它把「换一台机器也能复现」这件事提前做完了。</p>
+<p>代价也要认：锁文件体积随依赖的平台相关程度增长，纯 Python 的包只有一条，带 C 扩展的包动辄三四十条。判断体积是否异常，看锁里 wheel 条数与包数的比值就够了。</p>
+<h2>二：sync 是精确同步，pip 是加法</h2>
+<p>在同一套环境里做了两组对照。先说清楚边界：pip 在打包层还有一层坑（数据文件在 sdist 里有、wheel 里没有），那是 <a href="https://yaohehe.github.io/2026-11-19-pip-install.html" class="internal-link">pip install 成功却跑旧代码</a> 那篇的事，这里只谈环境层。</p>
+<p>uv 侧：锁里只有 <code>colorama</code>、<code>idna</code>、<code>six</code> 三个包，我用 <code>uv pip install requests==2.31.0</code> 额外装进 <code>certifi</code>、<code>charset-normalizer</code>、<code>requests</code>、<code>urllib3</code> 四个。然后跑 <code>uv sync</code>，输出是 <code>Uninstalled 4 packages in 44ms</code>，四个全被卸掉，环境回到三件套。</p>
+<p>pip 侧：新建一个 venv，先装 <code>six==1.16.0</code>，再用一份只写了 <code>idna==3.4</code> 的 requirements.txt 装一遍。结果是 <code>pip list</code> 里三行：<code>idna</code>、<code>pip</code>、<code>six</code> —— <code>six</code> 原地不动。</p>
+<p>官方文档对前者只有一句话：<code>uv sync</code> 默认执行「exact」同步，会移除任何没有被选中安装的包；要保留额外包用 <code>--inexact</code>。反过来 <code>uv run</code> 默认是 inexact，只补不删。这条不对称很值钱：同一个项目，你敲 <code>uv sync</code> 和 <code>uv run</code>，环境的最终状态可能不一样。</p>
+<p>实操含义是，手工 <code>uv pip install</code> 装进去的调试包、临时打的本地补丁包，下一次 <code>uv sync</code> 就没了。这不是缺陷，是「环境等于锁」这句承诺的必然结果。真要留着，写进 pyproject 或者用 <code>--inexact</code>。</p>
+<h2>三：精确同步有两个例外</h2>
+<p>「环境等于锁」这句话要加两个限定，都是实测出来的。</p>
+<p>第一个例外是 pip 本身。我在手工 venv（自带 pip 26.1.2）里又装了 <code>setuptools 84.2.1</code>、<code>wheel 0.48.0</code>、<code>packaging 26.4</code>，跑 <code>uv sync</code>，输出 <code>Uninstalled 3 packages</code> —— setuptools、wheel、packaging 全清，<code>pip</code> 留着。锁里没有 pip，但 uv 不动它。所以准确说法是：会把环境收敛到锁，pip 是唯一的种子例外。</p>
+<p>第二个例外是散落文件。我往 <code>site-packages</code> 里丢了一个 <code>junk_module.py</code>，再跑 <code>uv sync</code>，输出 <code>Checked 6 packages</code>，文件还在。精确同步管的是「发行版」（有 dist-info 的那些），不管目录里多出来的裸文件。</p>
+<p>两个例外合起来指向一件事：uv 靠自己的安装记录做对账，不是拿目录扫描去比对。这也解释了为什么它能秒级完成 —— 对账的对象是几十条记录，不是几千个文件。</p>
+<h2>四：--locked 与 --frozen 差一层检查</h2>
+<p>往 pyproject 里加一条 <code>idna==3.4</code>，然后分别用三种模式跑，三种结局。</p>
+<p>默认 <code>uv sync</code>：更新锁、装 idna，一切正常。</p>
+<p><code>uv sync --locked</code>：退出码 1，报错原文是 <code>error: The lockfile at</code> 加反引号包住的 <code>uv.lock</code> 再加 <code>needs to be updated, but</code> 与 <code>--locked was provided.</code>，末尾给一行 hint 建议跑 <code>uv lock</code>。<code>uv lock --check</code> 是同一件事的另一种写法，报错里把 <code>--locked</code> 换成 <code>--check</code>，退出码同样是 1。</p>
+<p><code>uv sync --frozen</code>：退出码 0，输出只有 <code>Checked 2 packages in 0.39ms</code>，idna 没装上，锁文件一个字节都没改。这就是那个静默场景 —— 你以为它在检查，其实它连 pyproject 都没读。</p>
+<p>三种模式的分工可以这样记：默认是「以 pyproject 为准，顺手更新锁」；<code>--locked</code> 是「以锁为准，但先确认锁没落后」；<code>--frozen</code> 是「以锁为准，不问对错」。CI 里最危险的是把 <code>--frozen</code> 当 <code>--locked</code> 用：有人加了依赖忘了提交锁文件，构建依然全绿，运行时才在 import 上崩。</p>
+<h2>五：锁不会自己过期，只有被约束排除才动</h2>
+<p>这条最反直觉。项目里 <code>six</code> 锁在 1.16.0，而 PyPI 上最新是 1.17.0。我把约束从 <code>six==1.16.0</code> 放宽成 <code>six>=1.16.0</code>，跑 <code>uv lock</code>，锁里还是 1.16.0；再跑 <code>uv sync</code>，环境里还是 1.16.0。只有当约束把 1.16.0 排除掉（写成 <code>six==1.17.0</code>），锁才会变成 1.17.0。想主动升级，得敲 <code>uv lock --upgrade-package six</code>，输出 <code>Updated six v1.16.0 -> v1.17.0</code>。</p>
+<p>官方文档把这条写成了明确的设计：新版本发布不会让锁文件被视为过期，要升级必须显式操作。好处是「今天能跑，明天还是同一个结果」；代价是锁文件不会替你跟进安全修复。半年不动的项目，锁里的版本可能已经落后好几个补丁，而这套流程不会给你任何提示 —— 依赖审计得另找工具，<a href="https://yaohehe.github.io/2026-11-09-pip-audit-37-19.html" class="internal-link">pip-audit 那篇</a> 做的 37 条告警去重成 19 个公告，就是靠它单独扫出来的。</p>
+<h2>六：平台过滤发生在安装期，不在锁定期</h2>
+<p>写一条 <code>colorama; sys_platform == 'linux'</code>，在 Windows 上跑 <code>uv lock</code>，锁文件里照样出现 colorama 的完整记录（三处命中，含 sdist 与 wheel）；跑 <code>uv sync</code>，只装了 <code>six</code>，colorama 不进来。</p>
+<p>这条把「锁」与「投影」的关系说透了：锁记录的是全部标记下的解，安装时才按当前机器的标记筛一遍。所以锁可以入库、可以跨机器复用，Linux 上锁出来的文件拿到 Windows 上照样能用 —— 前提是它记录的标记足够全。反过来，如果只看 <code>.venv</code> 里的内容去推锁里有什么，就会漏掉所有别的平台的分支。</p>
+<h2>七：项目本身装不装，看有没有 build-system</h2>
+<p>同一个目录，加不加 <code>[build-system]</code> 是两种东西。</p>
+<p>加了 <code>hatchling</code>：<code>uv sync</code> 的输出里有 <code>+ lab3==0.1.0 (from file:///D:/openclaw-blog/tmp/uv-lab/p3)</code>，<code>site-packages</code> 里多出一个 <code>_editable_impl_lab3.pth</code> —— 项目以可编辑方式装进环境，改源码立刻生效。</p>
+<p>把 <code>[build-system]</code> 整段删掉：锁文件里项目的 source 变成 <code>{ virtual = "." }</code>，<code>uv sync</code> 的输出变成 <code>Uninstalled 1 package</code>，把自己卸了；接着 <code>uv run python -c "import lab3"</code> 抛 <code>ModuleNotFoundError: No module named 'lab3'</code>。官方文档只有一句：项目没有定义构建系统时不会被安装。</p>
+<p>这个坑在「把一个脚本目录改成包」的时候最容易踩：你加了 <code>src/</code> 布局、加了依赖、<code>uv sync</code> 也成功了，但项目自己没进去，import 全线失败。看到 source 是 virtual，就该去补 build-system。</p>
+<h2>八：dev 组默认就在环境里</h2>
+<p><code>uv add --dev pytest==8.3.4</code> 之后，pyproject 里多出 <code>[dependency-groups]</code> 的 dev 段，锁文件里多出 <code>[package.dev-dependencies]</code>，两个位置分开记。默认 <code>uv sync</code> 会把 dev 组装上 —— 那次一共装了五个：pytest、pluggy、iniconfig、packaging、colorama。敲 <code>uv sync --no-dev</code>，输出 <code>Uninstalled 5 packages</code>，五个一起走。</p>
+<p>官方把 dev 组称为特殊处理、默认同步的组。这意味着生产镜像如果直接用默认 <code>uv sync</code>，会把测试框架一起打进去；反过来 CI 只想跑测试，用 <code>--only-dev</code> 更省 —— 它装 dev 组但不装项目自身和主依赖。</p>
+<p>测试依赖装进环境之后的事情，比如 fixture 的建立与销毁顺序、参数化展开，那是另一层语义，<a href="https://yaohehe.github.io/2026-12-06-pytest-fixture.html" class="internal-link">pytest fixture 的六个边界</a> 写过了，这里不重复。</p>
+<h2>缓存层：能离线的边界在哪</h2>
+<p><code>uv cache dir</code> 给出 <code>C:\Users\xuany\AppData\Local\uv\cache</code>。删掉 <code>.venv</code> 之后跑 <code>uv sync --offline</code>，三个包 56 毫秒装回来，全程没联网 —— 因为 wheel 字节还在缓存里。</p>
+<p>换一个空缓存目录再试：<code>UV_CACHE_DIR</code> 指向新建的空目录，<code>.venv</code> 也删掉，<code>uv sync --offline</code> 退出码 1，报错是 <code>Failed to download</code> 加包名，下面一行 <code>Network connectivity is disabled, but the requested data wasn't found in the cache for:</code> 跟着那个 wheel 的完整 URL。值得注意的是 <code>.venv</code> 已经建出来了，只是空的 —— 失败发生在「准备分发包」阶段，不在「建环境」阶段。</p>
+<p>还有一条跟路径有关的噪音：缓存放在 C 盘、项目放在 D 盘时，每次 sync 都会打一行 <code>warning: Failed to hardlink files; falling back to full copy.</code>。硬链接跨不了卷，uv 退回整份复制，快慢差别就在这里。想消掉警告就设 <code>UV_LINK_MODE=copy</code>，或者把 <code>UV_CACHE_DIR</code> 挪到同一块盘。</p>
+<h2>给 pip 侧的桥：export 出来的清单长什么样</h2>
+<p>团队里总有只认 pip 的环境。<code>uv export --format requirements-txt</code> 输出的第一行是 <code>colorama==0.4.6 ; sys_platform == 'win32'</code>，后面每个包挂着两行 hash（sdist 与 wheel 各一个）。</p>
+<p>我把这份清单丢给 pip：<code>pip install --require-hashes -r req.txt</code> 装出三个包，不多不少。然后把 <code>six==1.16.0</code> 手改成 <code>1.15.0</code>、hash 不动，再装一次，pip 报 <code>ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE.</code> 并退出 1。也就是说，export 出来的清单把「锁」的强度带到了 pip 侧，前提是 pip 加上 <code>--require-hashes</code>；不加的话它只是一份普通的固定版本清单，校验强度回到零。</p>
+<p>锁文件本身是 uv 私有的 TOML 格式，官方明说别的工具读不了。要跨工具，就走 export 这条路。</p>
+<h2>Troubleshooting：六个报错原文与处置</h2>
+<p><strong>报错一：锁过期但用了 --locked</strong></p>
+<p><code>error: The lockfile at</code> 加 <code>uv.lock</code> 加 <code>needs to be updated, but</code> 加 <code>--locked was provided.</code>，退出码 1。处置：跑一次 <code>uv lock</code> 把锁更新并提交，或者临时去掉 <code>--locked</code>。CI 里应保留 <code>--locked</code>，报了才是好事。</p>
+<p><strong>报错二：离线装不上</strong></p>
+<p><code>Failed to download</code> 加包名，下一行 <code>Network connectivity is disabled, but the requested data wasn't found in the cache for:</code> 跟 URL。处置：先联网跑一次 <code>uv sync</code> 把 wheel 拉进缓存，或者去掉 <code>--offline</code>。注意此时 <code>.venv</code> 已经建出但是空的，别被目录存在骗了。</p>
+<p><strong>报错三：跨盘硬链接失败</strong></p>
+<p><code>warning: Failed to hardlink files; falling back to full copy.</code> 处置：设 <code>UV_LINK_MODE=copy</code> 消警告，或把 <code>UV_CACHE_DIR</code> 放到项目所在的盘。功能不受影响，只影响安装耗时与磁盘占用。</p>
+<p><strong>报错四：解释器找不到</strong></p>
+<p><code>error: No interpreter found for Python</code> 加版本范围，后面跟 <code>in managed installations, search path, or registry</code>。这一条的退出码是 2，与前面几条的 1 不同 —— 脚本里若只判非零没问题，若判具体码要注意。处置：改 <code>requires-python</code>，或 <code>uv python install</code> 装对应版本。</p>
+<p><strong>报错五：依赖无解</strong></p>
+<p><code>No solution found when resolving dependencies:</code> 下面一行 <code>╰─▶ Because your project depends on</code> 加两个冲突的约束。处置：看那一行点名的两个包，通常是同一个包被写了两遍不同版本，或者两个包的区间不相交。</p>
+<p><strong>报错六：项目自己 import 不到</strong></p>
+<p><code>ModuleNotFoundError: No module named</code> 加项目名。处置：检查锁里项目的 source 是不是 <code>{ virtual = "." }</code>，是的话就是缺 <code>[build-system]</code>，补上再 sync。</p>
+<h2>三个场景该怎么配</h2>
+<p>本地开发：默认 <code>uv sync</code>，精确同步，环境随时等于锁。手工装的临时包会被清掉，这是预期行为，别去关它。</p>
+<p>CI 校验：<code>uv lock --check</code> 或 <code>uv sync --locked</code>，让「锁落后」变成红色。用 <code>--frozen</code> 会把这类问题全部隐藏。</p>
+<p>部署与交付：镜像里 <code>uv sync --frozen</code> 只认锁，速度也最快；对外的 pip 环境用 <code>uv export</code> 加 <code>--require-hashes</code>，把校验强度一起带过去。</p>
+<p>最后补一个容易忽略的细节：锁文件被重写时一律写 LF。我把它整份转成 CRLF（47 行）再改一条依赖触发重写，重写后 47 行全是裸 LF，CRLF 一行不剩。所以仓库开了 <code>autocrlf</code> 的话，出库是 CRLF、uv 写回是 LF，git 会认为整份文件都改了 —— 行尾这一层怎么管，<a href="https://yaohehe.github.io/2026-11-26-git-crlf.html" class="internal-link">Git 换行符那篇</a> 写过，对着 <code>.gitattributes</code> 给 <code>uv.lock</code> 钉死 LF 就行。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
