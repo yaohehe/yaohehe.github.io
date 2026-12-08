@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>safetensors: 8-byte prefix and data_offsets mistakes - TechPassive</title>
+  <meta name="description" content="A .safetensors file is 8 bytes, a JSON header, raw bytes. I unpacked one by hand: three offset mistakes, one silent corruption bug, five real error messages.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>Reading safetensors: 8-byte prefix, three offset mistakes</h1>
+  <div class="post-tags">
+    <span class="tag">safetensors</span><span class="tag">model weights</span><span class="tag">file format</span>
+  </div>
+  <div class="content">
+    <p>A <code>.safetensors</code> file does not actually contain tensors. It contains two things: eight bytes that tell you how long the following JSON is, and that JSON, which tells you where each tensor starts and ends inside the remaining bytes. Everything after that is raw memory. Once you see it that way, every trap in this format becomes a question of what you think those numbers mean.</p>
+<p>I built a 224-byte sample on Windows 11 with CPython 3.13.14 and safetensors 0.8.0, then took it apart byte by byte. I got all three offset conventions wrong once each, and hit something worse: saving a transposed array produces no error and reads back the wrong values.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="From bytes to tensors in five checks" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft77ce585bgrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft77ce585bgrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">From bytes to tensors in five checks</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Read 8 bytes as u64</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Slice that many JSON bytes</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Check prefix plus head plus data</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Cut at base plus offsets</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Compare element count to bytes</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>From bytes to tensors in five checks · diagram drawn from this article</figcaption></figure>
+<p><strong>TL;DR</strong>: <code>data_offsets</code> is measured from the start of the data region, not from the start of the file. <code>keys()</code> returns names in sorted order and tells you nothing about physical layout; <code>offset_keys()</code> is what you want. The numpy backend silently corrupts non-C-contiguous arrays, and four upstream PRs are still open against 0.8.0.</p>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">Technologies referenced · icons from Simple Icons (CC0)</figcaption></figure><h2>The file really is just two parts</h2>
+<p>The Format section of the official README is short. Eight bytes hold an unsigned little-endian 64-bit integer N, the header size. The next N bytes are UTF-8 JSON that must begin with <code>{</code> and may be padded with whitespace. The rest of the file is the byte buffer. <code>data_offsets</code> points relative to the beginning of that byte buffer, with <code>BEGIN</code> as the start and <code>END</code> as one past the end, so the tensor size is <code>END - BEGIN</code>.</p>
+<p>My sample holds two tensors: an <code>int64</code> array of four elements and a <code>float32</code> 2×3 matrix. The file is 224 bytes, the first eight decode to 160, and <code>8 + 160 + 56 = 224</code>. The 56 is the data: 32 plus 24.</p>
+<p>Here is the raw header, with the four trailing spaces that pad it:</p>
+<pre><code>{"__metadata__":{"author":"x","format":"pt"},"b":{"dtype":"I64","shape":[4],"data_offsets":[0,32]},"a":{"dtype":"F32","shape":[2,3],"data_offsets":[32,56]}}</code></pre>
+<p>Three details are worth pulling out. First, <code>__metadata__</code> sits at the front of the header, yet <code>keys()</code> returns <code>['a', 'b']</code> and does not include it. Second, the header length of 160 is a multiple of eight, padded with four spaces, which is a writer-side convention to land the data region on an 8-byte boundary. Third, I inserted <code>a</code> before <code>b</code>, but the physical order is <code>b</code> before <code>a</code>.</p>
+<h2>Mistake 1: the 8-byte prefix is not part of the header</h2>
+<p>The easy error is reading N as the position where the header ends, counted from the start of the file. It is not. N describes only the header itself, and the eight bytes sit outside it.</p>
+<p>I verified this with two hand-built files. In the first I set N to <code>N + 8</code>, folding the prefix into the length. Reading failed immediately:</p>
+<pre><code>SafetensorError: Error while deserializing header: invalid JSON in header: trailing characters at line 1 column 297</code></pre>
+<p>That <code>column 297</code> is the tell. The parser pulled the first bytes of the data region into the JSON and then complained about extra characters. The length was not too small, it was too large.</p>
+<p>The second file is more interesting. I compacted the header JSON to remove whitespace, which made it 293 bytes, not a multiple of eight, putting the data region at byte 301, also not a multiple of eight. That file <strong>opens fine and reads tensors fine</strong>. Eight-byte alignment is a courtesy performed by the writer; nothing on the read side enforces it. If you were counting on an alignment check to catch a damaged file, it will not.</p>
+<h2>Mistake 2: data_offsets are relative to the data region</h2>
+<p><code>[0, 32]</code> does not mean bytes 0 through 32 of the file. It means bytes 0 through 32 measured from the start of the data region, which is <code>8 + N</code>, or 168 in this case.</p>
+<p>So the correct slice is <code>raw[168 + 0 : 168 + 32]</code>. Slice at the absolute offset <code>raw[0:32]</code> and you get the first 32 bytes of the header, the string <code>{"__metadata__":{"author":"x","</code>. It looks like garbage and raises nothing, because <code>frombuffer</code> only checks that you supplied enough bytes.</p>
+<p>I cut both tensors at <code>8 + N + BEGIN</code> through <code>8 + N + END</code>. The <code>int64</code> one came back as alternating 1 and 0 bytes, the <code>float32</code> one as 0.0 and 1.0, matching what went in. I also checked one structural invariant: the largest <code>END</code> across all tensors equals the file length minus the data region start, which means the byte buffer is fully indexed with no holes. The README calls this out explicitly, and the reason is to prevent polyglot files.</p>
+<h2>Mistake 3: physical order is not keys order</h2>
+<p>I wrote a file where <code>zeta</code> is <code>int64</code> and <code>alpha</code> is <code>float32</code>. The physical order in the header is <code>['zeta', 'alpha']</code>, because the 8-byte type sorts ahead of the 4-byte one. But <code>keys()</code> after <code>safe_open</code> returns <code>['alpha', 'zeta']</code>, alphabetical. To get physical order you need <code>offset_keys()</code>, which returns <code>['zeta', 'alpha']</code>.</p>
+<p>This bites in two places. If you are streaming in disk order for sequential IO, <code>keys()</code> throws the optimisation away. If you are computing per-tensor checksums or doing incremental downloads, a different order breaks comparison between two copies of the same model.</p>
+<p>There is a counter-intuitive property worth knowing: header key order is <strong>deterministic</strong> and does not follow insertion order. I saved the same set of tensors in two completely different orders and the two files had identical sha256 hashes. That makes safetensors naturally suited to content addressing and cache keys, since the same weights always hash the same. It is the opposite of pickle, whose output is not stable, a different set of traps I covered in <a href="https://yaohehe.github.io/2026-12-02-python-pickle-round-trip-seven-silent-rewrites-en.html" class="internal-link">the pickle round-trip piece</a>.</p>
+<p>The README has an explicit disclaimer: "This library writes <code>__metadata__</code> keys in sorted order; readers must not rely on key order." My measurement is a stronger version of the same statement: the writer does not honour your insertion order either.</p>
+<h2>The spec demands C order, the code never checks</h2>
+<p>This is the most expensive finding in the piece.</p>
+<p>The README's format notes include <code>Order: 'C' or row-major</code>. Tensor bytes in the buffer must be row-major. The numpy backend's save function does not verify that.</p>
+<p><code>_flatten</code> in <code>safetensors/numpy.py</code> is a handful of lines. It turns each array into a <code>TensorSpec</code> using <code>data_ptr=tensor.ctypes.data</code> and <code>data_len=tensor.nbytes</code>. The problem is that <code>ctypes.data</code> is the buffer's base address and <code>nbytes</code> is the logical byte count, and <strong>both ignore strides entirely</strong>. For a C-contiguous array that is correct. For a transposed, sliced or Fortran-ordered array it is wrong in every way.</p>
+<p>I tested three shapes of input. None of them raised anything, none printed a warning.</p>
+<p>First, a transpose. <code>a</code> is 2×3 <code>[[0,1,2],[3,4,5]]</code> and <code>a.T</code> is 3×2 <code>[[0,3],[1,4],[2,5]]</code>. Saved and loaded back, I got <code>[[0,1],[2,3],[4,5]]</code>. That is neither <code>a.T</code> nor <code>a</code>; it is the raw memory of <code>a</code> reinterpreted under the new <code>[3,2]</code> shape.</p>
+<p>Second, a strided slice. <code>b</code> is 3×4 and <code>b[:, ::2]</code> is <code>[[0,2],[4,6],[8,10]]</code>. It reads back as <code>[[0,1],[2,3],[4,5]]</code>.</p>
+<p>Third, Fortran order. An array from <code>np.asfortranarray</code> also fails to round-trip.</p>
+<p>Compare that with the documentation. The <code>save_file</code> docstring does say "Tensors need to be contiguous and dense." But that is a <strong>requirement</strong>, not a <strong>check</strong>. There is no <code>is_contiguous</code> call and no <code>flags['C_CONTIGUOUS']</code> test anywhere in the function body. The doc states the rule, the code skips it, and the gap between them is silent corruption.</p>
+<p>I am not the first to find this. The upstream repository currently has at least four open pull requests against the same defect: <code>#826</code> (2026-08-12, proposing to reject non-C-contiguous input with a <code>ValueError</code>), <code>#829</code> (preserve the layout), <code>#870</code> (2026-10-05, copy to C order before saving) and <code>#893</code> (2026-10-23, another implementation of the same fix). The <code>#870</code> description states it plainly: "a Fortran-order array came back transposed and a strided slice came back with the wrong elements, with no error." All four are still open, and none landed in 0.8.0.</p>
+<p>The same PR adds a useful detail: the torch binding already handles this through <code>force_contiguous=True</code>. So the bug is specific to the numpy backend, which explains why it survived so long without anyone shouting.</p>
+<p>The workaround is to guarantee C order yourself before calling <code>save_file</code>:</p>
+<pre><code>python -c "import numpy as np; a=np.arange(6,dtype=np.float32).reshape(2,3); t=np.ascontiguousarray(a.T); print(t.flags['C_CONTIGUOUS'], t.shape)"</code></pre>
+<p><code>ascontiguousarray</code> really does copy, so memory doubles for the duration. On a multi-gigabyte checkpoint that is not free. The cheaper fix is to never let the tensor become a non-contiguous view in the first place.</p>
+<h2>One format, two sets of dtype names</h2>
+<p>In the header, dtypes are short codes: <code>F32</code>, <code>I64</code>, <code>BF16</code>. But if you drop to the low-level API and build a <code>TensorSpec</code> yourself, the dtype argument wants Python names: <code>float32</code>, <code>int64</code>, <code>bfloat16</code>. Passing the short code fails at construction:</p>
+<pre><code>SafetensorError: Unknown dtype "F32". Supported dtypes: bool, int8, uint8, int16, uint16, int32, uint32, int64, uint64, float16, float32, float64, bfloat16, float8_e4m3fn, float8_e4m3fnuz, float8_e5m2, float8_e5m2fnuz, float8_e8m0fnu, float4_e2m1fn_x2, complex64</code></pre>
+<p>That list has 20 entries, many more than the header codes. It includes <code>bfloat16</code>, five flavours of float8, and a packed <code>float4_e2m1fn_x2</code>. So what the format supports and what the numpy backend can read are two different questions.</p>
+<p>The numpy backend's <code>_TYPES</code> dictionary maps exactly 13 codes: <code>F64</code>, <code>F32</code>, <code>F16</code>, <code>I64</code>, <code>U64</code>, <code>I32</code>, <code>U32</code>, <code>I16</code>, <code>U16</code>, <code>I8</code>, <code>U8</code>, <code>BOOL</code>, <code>C64</code>. There is no <code>BF16</code>. Reading a BF16 checkpoint gets you:</p>
+<pre><code>TypeError: data type 'bfloat16' not understood</code></pre>
+<p>That error comes from numpy, not safetensors. In 0.8.0, <code>_getdtype</code> is a plain <code>return _TYPES[dtype_str]</code>, so a <code>BF16</code> key should raise <code>KeyError</code> first, yet what you actually see is a <code>TypeError</code>, which means the Rust side already converted it into a dtype description numpy does not recognise. Either way the conclusion is the same: the numpy backend cannot read BF16, and most open model weights today are BF16.</p>
+<p>To read BF16 you either install <code>ml_dtypes</code> and take over parsing, or switch to the PyTorch backend. I did not install <code>ml_dtypes</code> on this machine, so I only confirmed the failure path and did no positive read. That limitation is repeated at the end.</p>
+<h2>The header is not free: 1000 small tensors cost 23.6%</h2>
+<p>One selling point of safetensors is controllable layout and partial reads, but header overhead becomes visible when you have many small tensors.</p>
+<p>I generated 1000 tensors of 8×8 <code>float32</code>, so the data is 1000 × 256 = 256,000 bytes and the file is 335,144 bytes. The header is 79,136 bytes, or <strong>23.6%</strong>. That averages 79 bytes of JSON to describe each tensor.</p>
+<p>Opening the file and listing 1000 keys took 2.26 ms; saving took 14 ms. That is irrelevant for real checkpoints, which have few large tensors, but if you plan to pack thousands of small components into one file, the header becomes the bottleneck.</p>
+<p>There is one more behaviour worth flagging: the array returned by <code>get_tensor</code> reports <code>writeable=True</code>, and modifying it does <strong>not</strong> touch the file on disk. After I wrote to the array and re-read the disk, those 16 bytes were still zero. So the numpy backend hands you a writable copy, not a mapped page. The README table ticks Zero-copy for safetensors, which describes the Rust design; at the numpy layer the "edits do not persist" behaviour is documented nowhere. If you expect mutating the array to update the weights, you will spend a long evening accomplishing nothing.</p>
+<h2>Troubleshooting: five real errors and their fixes</h2>
+<p>All five were reproduced on this machine. The error text is copied verbatim.</p>
+<p><strong>Error 1: <code>invalid JSON in header: trailing characters at line 1 column 297</code></strong></p>
+<p>Symptom: parsing a file by hand, you read N, slice <code>8 + N</code> bytes of header, and the JSON parse fails complaining about extra characters.</p>
+<p>Cause: the 8-byte prefix was folded into the header length, so you sliced 8 bytes too many and pulled in the start of the data region.</p>
+<p>Fix: the header slice is <code>raw[8 : 8 + N]</code>, with N covering only the JSON. The check is <code>8 + N + max(END) == file size</code>.</p>
+<pre><code>python -c "import struct,json; r=open('m.safetensors','rb').read(); n=int.from_bytes(r[:8],'little'); d=json.loads(r[8:8+n]); print(n, len(r), 8+n+max(v['data_offsets'][1] for k,v in d.items() if k!='__metadata__'))"</code></pre>
+<p><strong>Error 2: <code>incomplete metadata, file not fully covered</code></strong></p>
+<p>Symptom: the file opens but reading any tensor fails, or the open call itself raises this.</p>
+<p>Cause: either the file was truncated (an unfinished download, a full disk) or the header declares an <code>END</code> beyond the actual file length. The README requires the byte buffer to be fully indexed with no holes, and that check is enforced.</p>
+<p>Fix: compare lengths first. If the computed size differs from <code>os.path.getsize</code>, the file is incomplete; download it again rather than editing the header.</p>
+<pre><code>python -c "import os,struct; p='m.safetensors'; r=open(p,'rb').read(); n=int.from_bytes(r[:8],'little'); print('size',os.path.getsize(p),'need',8+n)"</code></pre>
+<p><strong>Error 3: <code>TypeError: data type 'bfloat16' not understood</code></strong></p>
+<p>Symptom: reading a BF16 checkpoint through the numpy framework and fetching a tensor raises this.</p>
+<p>Cause: the numpy backend maps only 13 dtypes and does not include <code>BF16</code>; numpy itself has no native bfloat16.</p>
+<p>Fix: switch framework backends, or install <code>ml_dtypes</code> and read the raw bytes as <code>uint16</code> before converting. To find out quickly whether a file contains BF16, read the header directly:</p>
+<pre><code>python -c "import struct,json; r=open('m.safetensors','rb').read(); n=int.from_bytes(r[:8],'little'); d=json.loads(r[8:8+n]); print(sorted({v['dtype'] for k,v in d.items() if k!='__metadata__'}))"</code></pre>
+<p><strong>Error 4: <code>SafetensorError: Unknown dtype "BF16". Supported dtypes: ...</code></strong></p>
+<p>Symptom: building a <code>TensorSpec</code> by hand to write a file, you pass the short code from the header.</p>
+<p>Cause: <code>TensorSpec</code> wants Python names (<code>bfloat16</code>) while the header stores short codes (<code>BF16</code>); the two naming schemes are not interchangeable.</p>
+<p>Fix: map <code>F32</code> to <code>float32</code>, <code>I64</code> to <code>int64</code>, <code>BF16</code> to <code>bfloat16</code>, <code>F8_E4M3</code> to <code>float8_e4m3fn</code>. Run values through a table instead of copying them out of a header.</p>
+<p><strong>Error 5: <code>invalid shape, data type, or offset for tensor</code></strong></p>
+<p>Symptom: the file will not open after you edited its header.</p>
+<p>Cause: the product of <code>shape</code> times the dtype width must equal <code>END - BEGIN</code>. I declared four <code>F32</code> values, which should be 16 bytes, and supplied <code>[0, 8]</code>, which raised this immediately.</p>
+<p>Fix: compute the byte count before touching offsets. Also watch for duplicate keys when writing JSON by hand: I tried two entries with the same name, the second silently replaced the first, the offsets became non-contiguous, and the error was <code>invalid offset for tensor</code>. The README states "Duplicate keys are disallowed. Not all parsers may respect this."</p>
+<p>Here is a lookup table for the common mistake of opening the wrong file, all measured on the same machine:</p>
+<pre><code>pickle file    -> invalid header length
+.npy file      -> header too large
+empty file     -> header too small
+random binary  -> header too large
+plain JSON     -> header too large</code></pre>
+<p>That last row is worth remembering. A 73-byte plain JSON text file reports <code>header too large</code>, because its first eight bytes <code>{"w": {"</code> decode as a gigantic u64. So when you see <code>header too large</code>, do not assume the file is big; assume it is not a safetensors file at all.</p>
+<h2>Reading a file by hand in twenty lines</h2>
+<p>You do not need the library. The standard library plus numpy unpacks a file completely. This snippet runs and matches the library output byte for byte:</p>
+<pre><code>python -c "
+import struct, json, numpy as np
+DT = {'F32':np.float32,'F64':np.float64,'I64':np.int64,'I32':np.int32,'I16':np.int16,'I8':np.int8,'U8':np.uint8,'F16':np.float16}
+raw = open('m.safetensors','rb').read()
+n = int.from_bytes(raw[:8], 'little')
+hdr = json.loads(raw[8:8+n].decode('utf-8'))
+base = 8 + n
+print('header', n, 'data', len(raw)-base)
+for k, v in hdr.items():
+    if k == '__metadata__': continue
+    b, e = v['data_offsets']
+    arr = np.frombuffer(raw[base+b:base+e], dtype=DT[v['dtype']]).reshape(v['shape'])
+    print(k, v['dtype'], v['shape'], arr.ravel()[:6])
+"</code></pre>
+<p>The value is not in avoiding the library. It is that the three offset conventions appear on one screen: <code>8</code> is the prefix, <code>n</code> is the header, and <code>base + b</code> is the absolute offset. Run it next to the library once and you will stop making all three mistakes.</p>
+<p>Two edge cases worth stating. Empty tensors are legal: a tensor with <code>shape=[0]</code> gets <code>data_offsets</code> of <code>[0, 0]</code> and occupies no data, while a scalar with <code>shape=[]</code> occupies 4 bytes. A file with metadata and no tensors is also valid, 40 bytes, with <code>keys()</code> returning an empty list. An empty dictionary yields a 16-byte file: the prefix plus <code>{}</code>.</p>
+<h2>When to reach for it</h2>
+<p>Placed next to the two formats this site has already covered, the division of labour is clear.</p>
+<p><a href="https://yaohehe.github.io/2026-11-22-gguf-metadata-eight-fields-that-read-back-wrong-en.html" class="internal-link">The GGUF piece</a> answers why metadata reads back different from what was written. GGUF packs key-value metadata and quantisation parameters into the header, and the two sides drift apart. safetensors does the opposite: its header describes layout only, never semantics, so it cannot drift and it cannot help you either.</p>
+<p><a href="https://yaohehe.github.io/2026-11-29-onnx-signature-graphinput-initializer-opset-en.html" class="internal-link">The ONNX piece</a> answers how a computation graph is described: nodes, inputs and outputs, operator set versions. safetensors does not touch the graph; it only stores weights.</p>
+<p>So the selection rule compresses to one line: for cross-framework weights with no deserialisation risk and per-tensor reads, use safetensors; for a single self-describing file that carries quantisation parameters and model metadata, use GGUF; for handing graph and weights to an inference engine together, use ONNX.</p>
+<p>The costs are real too. safetensors has no checksum, no compression, and no shard index (sharding is handled by a separate <code>index.json</code>). The format also imposes no naming convention: I stored and read back <code>model.layers.0.attn/权重</code>, with dots, a slash and Chinese characters, and it worked, because nothing validates the name. On safety it does solve pickle's arbitrary code execution, which is why it exists, but that guarantee covers deserialisation only. It does not cover the data you cut out using the wrong offset.</p>
+<p>One more measured behaviour: big-endian arrays are silently converted to little-endian on save. A <code>>f4</code> array is stored with header dtype <code>F32</code> and little-endian bytes, and reads back correct. The conversion happens in <code>_flatten</code> via <code>byteswap(inplace=False)</code>. That is correct behaviour, but it means the bytes you stored differ from the bytes you held. If you are computing checksums, do not compare against the original array's <code>tobytes()</code>.</p>
+<h2>FAQ</h2>
+<p><strong>Q: Can I convert between <code>.safetensors</code> and pickle <code>.bin</code> files, and what do I lose?</strong></p>
+<p>Yes, and you lose deserialisation safety plus lazy loading. Converting pickle to safetensors requires deserialising the whole object graph first, which already executes arbitrary code, and then writing tensor by tensor. Going the other way buys nothing and puts the risk back. If you must convert, note that non-tensor objects in the pickle (Python objects in optimiser state, custom classes) have no matching dtype and can only be dropped.</p>
+<p><strong>Q: Why does my <code>keys()</code> order differ from what <code>xxd</code> shows?</strong></p>
+<p>Because <code>keys()</code> returns sorted names, not physical order. Physical order groups tensors by dtype width, largest first, with 8-byte types ahead of 1-byte ones, and sorts by name inside each group. Use <code>offset_keys()</code> for physical order.</p>
+<p><strong>Q: Is <code>END</code> in <code>data_offsets</code> inclusive or exclusive?</strong></p>
+<p>Exclusive, one past the end. The tensor size is <code>END - BEGIN</code>, so <code>[0, 32]</code> is 32 bytes, not 33.</p>
+<p><strong>Q: Can I store non-tensor things in the file, like config?</strong></p>
+<p>Only in <code>__metadata__</code>, and it is a plain string-to-string map. I tried an integer and got <code>TypeError: argument 'metadata': 'int' object is not an instance of 'str'</code>. For structured config, serialise it to a JSON string and store that, or just put a <code>config.json</code> next to the weights.</p>
+<p><strong>Q: Does the mmap versus pread backend choice matter on Windows?</strong></p>
+<p>On this machine the numpy backend behaves almost identically for both: same values, 1.1 ms versus 0.7 ms on a 1 MB tensor, both still readable after deleting the file (the handle is held from open), and both reading new values after I edited bytes on disk. The docs say pread wins on Apple silicon with MPS; on Windows that premise does not exist. Any other value raises <code>backend "bogus" is invalid (expected one of: "mmap", "pread")</code>.</p>
+<p>---</p>
+<p><strong>Scope of measurement</strong>: Windows 11 (10.0.26300), CPython 3.13.14, safetensors 0.8.0 (released 2026-06-09, currently the latest on PyPI), numpy 2.3.1. safetensors was installed into an isolated <code>tmp/stenv</code> directory so the main environment stayed clean. BF16 was verified only on the failure path, with no positive read, because <code>ml_dtypes</code> is not installed here and no real checkpoint was downloaded (huggingface.co is unreachable from this machine, so all evidence came from pypi.org and github.com). The torch backend was not tested; there is no torch here, and the claim about <code>force_contiguous=True</code> comes from an upstream PR description rather than from my own run.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>

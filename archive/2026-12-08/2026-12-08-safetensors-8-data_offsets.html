@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>safetensors 文件头：8 字节前缀与 data_offsets 错位 - TechPassive</title>
+  <meta name="description" content="safetensors 文件其实只有两段：8 字节小端头长度，加一段补空格对齐的 JSON。我用 safetensors 0.8.0 按官方格式文档逐字节拆开一个 224 字节样本，发现偏移口径有三处容易错位的地方，还复现了非连续数组静默写坏、BF16 读不出来的两个坑。全文附五个报错原文、原因与可直接复制的修法。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>safetensors 权重文件怎么读：8 字节前缀与 data_offsets 的三个错位</h1>
+  <div class="post-tags">
+    <span class="tag">safetensors</span><span class="tag">模型权重</span><span class="tag">文件格式</span>
+  </div>
+  <div class="content">
+    <p>一个 <code>.safetensors</code> 文件里其实没有「张量」这种东西。它只有两段：前面 8 个字节告诉你后面那段 JSON 有多长，那段 JSON 告诉你每个张量在剩余字节里的起止位置，剩下的全是裸字节。理解这一点之后，剩下所有坑都是「你把这几个数字当成什么」的问题。</p>
+<p>我在 Windows 11 上用 CPython 3.13.14 加 safetensors 0.8.0 造了一个 224 字节的最小样本，逐字节拆开对了一遍。三个偏移口径全部错了一次，另外还撞上一个更麻烦的：把转置过的数组存进去，不报错，读回来内容是错的。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="从字节到张量的五步核对" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft8c389f50grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft8c389f50grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">从字节到张量的五步核对</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">读前 8 字节小端整数</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">截出该长度 JSON 并解析</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">核对总长等于前缀加头加数据</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">按偏移表相对数据区切片</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">核对元素数与字节数相等</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>从字节到张量的五步核对 · 依据本文步骤自绘示意图</figcaption></figure>
+<p><strong>TL;DR</strong>：<code>data_offsets</code> 是相对数据区起点的区间，不是文件绝对偏移；<code>keys()</code> 返回字母序，跟文件里的物理顺序无关，要物理序得用 <code>offset_keys()</code>；numpy 后端存非 C 序数组会静默写坏内容，上游有四个 PR 在修、0.8.0 一个都没合。</p>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Rust" style="flex:none;"><path d="M23.8346 11.7033l-1.0073-.6236a13.7268 13.7268 0 00-.0283-.2936l.8656-.8069a.3483.3483 0 00-.1154-.578l-1.1066-.414a8.4958 8.4958 0 00-.087-.2856l.6904-.9587a.3462.3462 0 00-.2257-.5446l-1.1663-.1894a9.3574 9.3574 0 00-.1407-.2622l.49-1.0761a.3437.3437 0 00-.0274-.3361.3486.3486 0 00-.3006-.154l-1.1845.0416a6.7444 6.7444 0 00-.1873-.2268l.2723-1.153a.3472.3472 0 00-.417-.4172l-1.1532.2724a14.0183 14.0183 0 00-.2278-.1873l.0415-1.1845a.3442.3442 0 00-.49-.328l-1.076.491c-.0872-.0476-.1742-.0952-.2623-.1407l-.1903-1.1673A.3483.3483 0 0016.256.955l-.9597.6905a8.4867 8.4867 0 00-.2855-.086l-.414-1.1066a.3483.3483 0 00-.5781-.1154l-.8069.8666a9.2936 9.2936 0 00-.2936-.0284L12.2946.1683a.3462.3462 0 00-.5892 0l-.6236 1.0073a13.7383 13.7383 0 00-.2936.0284L9.9803.3374a.3462.3462 0 00-.578.1154l-.4141 1.1065c-.0962.0274-.1903.0567-.2855.086L7.744.955a.3483.3483 0 00-.5447.2258L7.009 2.348a9.3574 9.3574 0 00-.2622.1407l-1.0762-.491a.3462.3462 0 00-.49.328l.0416 1.1845a7.9826 7.9826 0 00-.2278.1873L3.8413 3.425a.3472.3472 0 00-.4171.4171l.2713 1.1531c-.0628.075-.1255.1509-.1863.2268l-1.1845-.0415a.3462.3462 0 00-.328.49l.491 1.0761a9.167 9.167 0 00-.1407.2622l-1.1662.1894a.3483.3483 0 00-.2258.5446l.6904.9587a13.303 13.303 0 00-.087.2855l-1.1065.414a.3483.3483 0 00-.1155.5781l.8656.807a9.2936 9.2936 0 00-.0283.2935l-1.0073.6236a.3442.3442 0 000 .5892l1.0073.6236c.008.0982.0182.1964.0283.2936l-.8656.8079a.3462.3462 0 00.1155.578l1.1065.4141c.0273.0962.0567.1914.087.2855l-.6904.9587a.3452.3452 0 00.2268.5447l1.1662.1893c.0456.088.0922.1751.1408.2622l-.491 1.0762a.3462.3462 0 00.328.49l1.1834-.0415c.0618.0769.1235.1528.1873.2277l-.2713 1.1541a.3462.3462 0 00.4171.4161l1.153-.2713c.075.0638.151.1255.2279.1863l-.0415 1.1845a.3442.3442 0 00.49.327l1.0761-.49c.087.0486.1741.0951.2622.1407l.1903 1.1662a.3483.3483 0 00.5447.2268l.9587-.6904a9.299 9.299 0 00.2855.087l.414 1.1066a.3452.3452 0 00.5781.1154l.8079-.8656c.0972.0111.1954.0203.2936.0294l.6236 1.0073a.3472.3472 0 00.5892 0l.6236-1.0073c.0982-.0091.1964-.0183.2936-.0294l.8069.8656a.3483.3483 0 00.578-.1154l.4141-1.1066a8.4626 8.4626 0 00.2855-.087l.9587.6904a.3452.3452 0 00.5447-.2268l.1903-1.1662c.088-.0456.1751-.0931.2622-.1407l1.0762.49a.3472.3472 0 00.49-.327l-.0415-1.1845a6.7267 6.7267 0 00.2267-.1863l1.1531.2713a.3472.3472 0 00.4171-.416l-.2713-1.1542c.0628-.0749.1255-.1508.1863-.2278l1.1845.0415a.3442.3442 0 00.328-.49l-.49-1.076c.0475-.0872.0951-.1742.1407-.2623l1.1662-.1893a.3483.3483 0 00.2258-.5447l-.6904-.9587.087-.2855 1.1066-.414a.3462.3462 0 00.1154-.5781l-.8656-.8079c.0101-.0972.0202-.1954.0283-.2936l1.0073-.6236a.3442.3442 0 000-.5892zm-6.7413 8.3551a.7138.7138 0 01.2986-1.396.714.714 0 11-.2997 1.396zm-.3422-2.3142a.649.649 0 00-.7715.5l-.3573 1.6685c-1.1035.501-2.3285.7795-3.6193.7795a8.7368 8.7368 0 01-3.6951-.814l-.3574-1.6684a.648.648 0 00-.7714-.499l-1.473.3158a8.7216 8.7216 0 01-.7613-.898h7.1676c.081 0 .1356-.0141.1356-.088v-2.536c0-.074-.0536-.0881-.1356-.0881h-2.0966v-1.6077h2.2677c.2065 0 1.1065.0587 1.394 1.2088.0901.3533.2875 1.5044.4232 1.8729.1346.413.6833 1.2381 1.2685 1.2381h3.5716a.7492.7492 0 00.1296-.0131 8.7874 8.7874 0 01-.8119.9526zM6.8369 20.024a.714.714 0 11-.2997-1.396.714.714 0 01.2997 1.396zM4.1177 8.9972a.7137.7137 0 11-1.304.5791.7137.7137 0 011.304-.579zm-.8352 1.9813l1.5347-.6824a.65.65 0 00.33-.8585l-.3158-.7147h1.2432v5.6025H3.5669a8.7753 8.7753 0 01-.2834-3.348zm6.7343-.5437V8.7836h2.9601c.153 0 1.0792.1772 1.0792.8697 0 .575-.7107.7815-1.2948.7815zm10.7574 1.4862c0 .2187-.008.4363-.0243.651h-.9c-.09 0-.1265.0586-.1265.1477v.413c0 .973-.5487 1.1846-1.0296 1.2382-.4576.0517-.9648-.1913-1.0275-.4717-.2704-1.5186-.7198-1.8436-1.4305-2.4034.8817-.5599 1.799-1.386 1.799-2.4915 0-1.1936-.819-1.9458-1.3769-2.3153-.7825-.5163-1.6491-.6195-1.883-.6195H5.4682a8.7651 8.7651 0 014.907-2.7699l1.0974 1.151a.648.648 0 00.9182.0213l1.227-1.1743a8.7753 8.7753 0 016.0044 4.2762l-.8403 1.8982a.652.652 0 00.33.8585l1.6178.7188c.0283.2875.0425.577.0425.8717zm-9.3006-9.5993a.7128.7128 0 11.984 1.0316.7137.7137 0 01-.984-1.0316zm8.3389 6.71a.7107.7107 0 01.9395-.3625.7137.7137 0 11-.9405.3635z"/></svg><span>Rust</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#EE4C2C" role="img" aria-label="Pytorch" style="flex:none;"><path d="M12.005 0L4.952 7.053a9.865 9.865 0 000 14.022 9.866 9.866 0 0014.022 0c3.984-3.9 3.986-10.205.085-14.023l-1.744 1.743c2.904 2.905 2.904 7.634 0 10.538s-7.634 2.904-10.538 0-2.904-7.634 0-10.538l4.647-4.646.582-.665zm3.568 3.899a1.327 1.327 0 00-1.327 1.327 1.327 1.327 0 001.327 1.328A1.327 1.327 0 0016.9 5.226 1.327 1.327 0 0015.573 3.9z"/></svg><span>Pytorch</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>先说结论：文件里只有两段</h2>
+<p>官方 README 的 Format 一节写得很短，逐条抄下来是这样：8 个字节是一个无符号小端 64 位整数 N，表示 header 的大小；接着 N 个字节是 UTF-8 的 JSON，必须以 <code>{</code> 开头，可以用空格补齐；文件剩下部分就是字节缓冲区。<code>data_offsets</code> 指向的是相对字节缓冲区起点的位置，<code>BEGIN</code> 是起点、<code>END</code> 是「再往后一个」，所以张量的字节数等于 <code>END - BEGIN</code>。</p>
+<p>我造的文件里放了两个张量：一个 <code>int64</code> 的 4 元素数组，一个 <code>float32</code> 的 2×3 矩阵。保存后文件 224 字节，前 8 字节解出来是 160，<code>8 + 160 + 56 = 224</code>。56 就是两个张量的数据量：32 加 24。</p>
+<p>header 的原文长这样，末尾那四个空格是补齐用的：</p>
+<pre><code>{"__metadata__":{"author":"x","format":"pt"},"b":{"dtype":"I64","shape":[4],"data_offsets":[0,32]},"a":{"dtype":"F32","shape":[2,3],"data_offsets":[32,56]}}</code></pre>
+<p>三个细节值得单独拎出来。第一，<code>__metadata__</code> 排在 header 的最前面，但 <code>keys()</code> 返回的是 <code>['a', 'b']</code>，不含它。第二，header 长度 160 是 8 的整数倍，末尾补了 4 个空格 —— 这是写侧的约定，为了让数据区起点落在 8 字节边界上。第三，我插入的顺序是 <code>a</code> 在前、<code>b</code> 在后，物理顺序却是 <code>b</code> 在前、<code>a</code> 在后。</p>
+<h2>第 1 处错位：8 字节前缀不算在自己里</h2>
+<p>最容易犯的错是把 N 理解成「从文件开头算起、header 结束的位置」。它不是。N 只描述 header 自己有多长，那 8 个字节独立在外。</p>
+<p>我用两种手写文件验证了这一点。第一种把 N 改成 <code>N + 8</code>，也就是把前缀也算进去，读取立刻失败：</p>
+<pre><code>SafetensorError: Error while deserializing header: invalid JSON in header: trailing characters at line 1 column 297</code></pre>
+<p>报错里的 <code>column 297</code> 很能说明问题：它把数据区的头几个字节也当成 JSON 尾巴一起解析了，所以抱怨「多出字符」。这不是长度不够，是长度给多了。</p>
+<p>第二种更有意思：我把 header 的 JSON 压成不带空格的紧凑形式，长度 293 字节，不是 8 的倍数，数据区起点落在第 301 字节，同样不是 8 的倍数。这个文件<strong>能正常打开，也能正常读张量</strong>。也就是说，8 字节对齐只是写的时候做的礼貌动作，读的时候根本没人检查。依赖「读的时候会校验对齐」来发现文件损坏，是行不通的。</p>
+<h2>第 2 处错位：data_offsets 相对数据区起点</h2>
+<p><code>data_offsets</code> 的 <code>[0, 32]</code> 不是说张量在文件的第 0 到 32 字节。它说的是「从数据区起点开始算的第 0 到 32 字节」，数据区起点是 <code>8 + N</code>，这个例子里是 168。</p>
+<p>所以正确的切片是 <code>raw[168 + 0 : 168 + 32]</code>。如果按绝对偏移切 <code>raw[0:32]</code>，你切到的是 header 的前 32 个字节，也就是 <code>{"__metadata__":{"author":"x","</code> 这一串。读出来的东西看起来像乱码，但不会报错 —— 这是 numpy 世界里最常见的一种静默错，因为 <code>frombuffer</code> 只关心字节数够不够。</p>
+<p>我把两个张量都按 <code>8 + N + BEGIN</code> 到 <code>8 + N + END</code> 切了一遍，<code>int64</code> 那个得到 1 和 0 交替的字节，<code>float32</code> 那个得到 0.0 和 1.0，与写入值一致。另外核对了一条：所有张量 <code>END</code> 的最大值正好等于「文件长度减去数据区起点」，说明字节缓冲区被完全索引、没有空洞。这条在 README 里叫「不能有洞」，目的是防止造出 polyglot 文件。</p>
+<h2>第 3 处错位：header 的物理顺序不是 keys 的顺序</h2>
+<p>我写了一个文件，里面 <code>zeta</code> 是 <code>int64</code>、<code>alpha</code> 是 <code>float32</code>。header 里的物理顺序是 <code>['zeta', 'alpha']</code>，因为 8 字节的类型排在 4 字节前面。但 <code>safe_open</code> 之后 <code>keys()</code> 返回 <code>['alpha', 'zeta']</code> —— 字母序。要拿到物理顺序，得用 <code>offset_keys()</code>，它返回 <code>['zeta', 'alpha']</code>。</p>
+<p>这个差别在两种场景下会咬人。一是你要按磁盘顺序流式读、做顺序 IO 优化的时候，用 <code>keys()</code> 就白优化了。二是你要给张量算校验和、或者做增量下载的时候，顺序不一样会让「同一份模型、两个来源」的对比失效。</p>
+<p>顺带说一个反直觉的性质：header 的键顺序是<strong>确定的</strong>，不随插入顺序变。我把同一批张量按两种完全不同的顺序插进去，两次生成的文件 sha256 完全相同。也就是说 safetensors 天然适合做内容寻址和缓存键，同一批权重永远得到同一个哈希。这跟 pickle 的输出不确定正好相反 —— 那篇 <a href="https://yaohehe.github.io/2026-12-02-python-pickle.html" class="internal-link">pickle 对象图往返</a> 里踩的是另一类坑。</p>
+<p>README 对此有一句明确的免责声明：「This library writes <code>__metadata__</code> keys in sorted order; readers must not rely on key order.」读的一方不该依赖键顺序。我实测的结论是同一件事的加强版：连写的一方也不保证按你给的顺序写。</p>
+<h2>文档要求 C 序，代码一行都没查</h2>
+<p>这是本篇最贵的一条。</p>
+<p>safetensors 的 README 在格式说明里写了 <code>Order: 'C' or row-major</code>。也就是说，字节缓冲区里张量的排列必须是 C 序（行优先）。但 numpy 后端的保存函数并不检查这件事。</p>
+<p><code>safetensors/numpy.py</code> 里的 <code>_flatten</code> 只有几行，核心是把每个数组转成一个 <code>TensorSpec</code>，参数是 <code>data_ptr=tensor.ctypes.data</code> 和 <code>data_len=tensor.nbytes</code>。问题在于：<code>ctypes.data</code> 给的是缓冲区首地址，<code>nbytes</code> 给的是逻辑字节数，<strong>两者都完全忽略 strides</strong>。对 C 连续数组这是对的，对转置、切片、Fortran 序数组就全错。</p>
+<p>实测三种，全部不报错、不警告：</p>
+<p>第一种是转置。<code>a</code> 是 2×3 的 <code>[[0,1,2],[3,4,5]]</code>，<code>a.T</code> 是 3×2 的 <code>[[0,3],[1,4],[2,5]]</code>。存进去再读回来，得到的是 <code>[[0,1],[2,3],[4,5]]</code>。既不是 <code>a.T</code>，也不是 <code>a</code>，而是 <code>a</code> 的原始内存按 <code>[3,2]</code> 这个新形状重新解释的结果。</p>
+<p>第二种是步长切片。<code>b</code> 是 3×4，<code>b[:, ::2]</code> 是 <code>[[0,2],[4,6],[8,10]]</code>。存回来变成 <code>[[0,1],[2,3],[4,5]]</code>。</p>
+<p>第三种是 Fortran 序。<code>np.asfortranarray</code> 出来的 2×3 数组，读回来同样不等。</p>
+<p>对照一下文档的说法：<code>save_file</code> 的 docstring 确实写了「Tensors need to be contiguous and dense.」—— 但那是<strong>要求</strong>，不是<strong>检查</strong>。整个函数体里没有一句 <code>is_contiguous</code> 或 <code>flags['C_CONTIGUOUS']</code> 的判断。文档提了，代码没做，中间那段落差就是静默损坏。</p>
+<p>这不是我一个人的发现。上游仓库现在有至少四个开放的 PR 在处理同一个问题：<code>#826</code>（2026-08-12，主张直接拒绝非 C 序输入并抛 <code>ValueError</code>）、<code>#829</code>（保留布局）、<code>#870</code>（2026-10-05，保存前拷贝成 C 序）、<code>#893</code>（2026-10-23，同一件事的另一版实现）。<code>#870</code> 的描述把现象写得很直白：「a Fortran-order array came back transposed and a strided slice came back with the wrong elements, with no error.」四个 PR 到今天全部 open，0.8.0 里一个都没合。</p>
+<p>同一个 PR 里还有一句关键信息：torch 绑定已经通过 <code>force_contiguous=True</code> 处理了这件事。所以这个坑是 numpy 后端专属，用 PyTorch 的人撞不到 —— 这也解释了为什么它活了这么久没人喊。</p>
+<p>规避方式很简单，在传给 <code>save_file</code> 之前自己保证 C 序：</p>
+<pre><code>python -c "import numpy as np; a=np.arange(6,dtype=np.float32).reshape(2,3); t=np.ascontiguousarray(a.T); print(t.flags['C_CONTIGUOUS'], t.shape)"</code></pre>
+<p><code>ascontiguousarray</code> 会真的拷一份出来，代价是内存翻倍。如果你存的是几十 GB 的权重，这个拷贝不能忽略 —— 更省的做法是在生成权重的时候就别让它变成非连续视图。</p>
+<h2>同一份格式，两套 dtype 名字</h2>
+<p>safetensors 的 header 里 dtype 写的是 <code>F32</code>、<code>I64</code>、<code>BF16</code> 这种短码。但如果你走底层 API 自己构造 <code>TensorSpec</code>，dtype 参数要的是 Python 风格的名字，<code>float32</code>、<code>int64</code>、<code>bfloat16</code>。传短码进去会立刻抛错：</p>
+<pre><code>SafetensorError: Unknown dtype "F32". Supported dtypes: bool, int8, uint8, int16, uint16, int32, uint32, int64, uint64, float16, float32, float64, bfloat16, float8_e4m3fn, float8_e4m3fnuz, float8_e5m2, float8_e5m2fnuz, float8_e8m0fnu, float4_e2m1fn_x2, complex64</code></pre>
+<p>注意这个列表有 20 项，比 header 短码多得多 —— 里面有 <code>bfloat16</code>、五种 float8、还有一种打包的 <code>float4_e2m1fn_x2</code>。所以「格式支持什么」和「numpy 后端能读什么」是两件事。</p>
+<p>numpy 后端的 <code>_TYPES</code> 字典只映射了 13 种：<code>F64</code>、<code>F32</code>、<code>F16</code>、<code>I64</code>、<code>U64</code>、<code>I32</code>、<code>U32</code>、<code>I16</code>、<code>U16</code>、<code>I8</code>、<code>U8</code>、<code>BOOL</code>、<code>C64</code>。里面没有 <code>BF16</code>。你去读一个 BF16 权重，会得到：</p>
+<pre><code>TypeError: data type 'bfloat16' not understood</code></pre>
+<p>这个报错来自 numpy 本身，不是 safetensors 抛的 —— 0.8.0 的 <code>_getdtype</code> 是直接 <code>return _TYPES[dtype_str]</code>，碰到 <code>BF16</code> 会先抛 <code>KeyError</code>，但你实际看到的是 TypeError，说明 Rust 侧已经把它转成了一个 numpy 不认识的 dtype 描述。不管走哪条路径，结论一样：numpy 后端读不了 BF16，而现在的开源大模型权重绝大多数是 BF16。</p>
+<p>要读 BF16，要么装 <code>ml_dtypes</code> 再自己接管解析，要么换 PyTorch 后端。我在本机没装 <code>ml_dtypes</code>，所以这条只做到「确认失败」为止，没做正向验证 —— 这一点在文末的边界说明里也标了。</p>
+<h2>头部不是白送的：1000 个小张量吃掉 23.6%</h2>
+<p>safetensors 的卖点之一是布局可控、可以只读一部分，但头部开销在张量很多、每个又很小的时候会变得显眼。</p>
+<p>我造了 1000 个 8×8 的 <code>float32</code> 张量，数据量是 1000 × 256 = 256,000 字节，文件总长 335,144 字节。也就是说 header 占了 79,136 字节，<strong>23.6%</strong>。平均每个张量在 JSON 里要花 79 个字节描述自己。</p>
+<p>打开这个文件、列出 1000 个键，耗时 2.26 毫秒，保存耗时 14 毫秒。这个量级在正常模型上无所谓（真实模型张量少、单个大），但如果你打算把成千上万个小组件塞进一个文件，头部会成为瓶颈。</p>
+<p>另外还有一条容易忽略的：<code>get_tensor</code> 返回的数组 <code>writeable=True</code>，你改了它，磁盘上的文件<strong>不会变</strong>。我改了之后重新读磁盘，那 16 个字节还是全 0。所以 numpy 后端拿到的是一份可写副本，不是映射页。README 表格里 safetensors 的 Zero-copy 打的是勾，那说的是 Rust 层的设计；落到 numpy 这一层，「改了不落盘」这个行为本身没写进任何文档 —— 如果你指望改数组就能改权重，会白改一晚。</p>
+<h2>Troubleshooting：五个报错的原文与修法</h2>
+<p>下面五条都是我在本机实际撞出来的，报错原文一字未改。</p>
+<p><strong>报错 1：<code>invalid JSON in header: trailing characters at line 1 column 297</code></strong></p>
+<p>现象：手工解析文件，读出 N 之后按 <code>8 + N</code> 截 header，解析失败，抱怨多出字符。</p>
+<p>原因：把 8 字节前缀算进了 header 长度，实际截多了 8 个字节，把数据区开头也带进来了。</p>
+<p>修法：header 的切片是 <code>raw[8 : 8 + N]</code>，N 只算 JSON 自己。校验公式是 <code>8 + N + max(END) == 文件长度</code>。</p>
+<pre><code>python -c "import struct,json; r=open('m.safetensors','rb').read(); n=int.from_bytes(r[:8],'little'); d=json.loads(r[8:8+n]); print(n, len(r), 8+n+max(v['data_offsets'][1] for k,v in d.items() if k!='__metadata__'))"</code></pre>
+<p><strong>报错 2：<code>incomplete metadata, file not fully covered</code></strong></p>
+<p>现象：文件能打开，但一读张量就失败；或者干脆在打开阶段就报这句。</p>
+<p>原因：两种可能 —— 文件被截断了（下载没下完、磁盘写满），或者 header 里声明的 <code>END</code> 超出了实际文件长度。README 要求字节缓冲区被完全索引、不能有洞，这条检查是硬性的。</p>
+<p>修法：先比文件长度。公式算出来的应有长度和 <code>os.path.getsize</code> 不等，就是文件不完整，重新下载，不要试图修 header。</p>
+<pre><code>python -c "import os,struct; p='m.safetensors'; r=open(p,'rb').read(); n=int.from_bytes(r[:8],'little'); print('size',os.path.getsize(p),'need',8+n)"</code></pre>
+<p><strong>报错 3：<code>TypeError: data type 'bfloat16' not understood</code></strong></p>
+<p>现象：用 <code>safe_open</code> 指定 numpy 框架读一个 BF16 模型，取张量时报这个。</p>
+<p>原因：numpy 后端只映射 13 种 dtype，不含 <code>BF16</code>；numpy 本身也没有内置 bfloat16。</p>
+<p>修法：换框架后端，或者装 <code>ml_dtypes</code> 后自己按 <code>uint16</code> 读原始字节再转换。快速判断文件里有没有 BF16，直接读 header：</p>
+<pre><code>python -c "import struct,json; r=open('m.safetensors','rb').read(); n=int.from_bytes(r[:8],'little'); d=json.loads(r[8:8+n]); print(sorted({v['dtype'] for k,v in d.items() if k!='__metadata__'}))"</code></pre>
+<p><strong>报错 4：<code>SafetensorError: Unknown dtype "BF16". Supported dtypes: ...</code></strong></p>
+<p>现象：自己构造 <code>TensorSpec</code> 写文件，传了 header 里的短码。</p>
+<p>原因：<code>TensorSpec</code> 的 dtype 参数要 Python 名（<code>bfloat16</code>），header 里写的是短码（<code>BF16</code>），两套命名不通用。</p>
+<p>修法：短码到 Python 名的对照是 <code>F32</code> 对应 <code>float32</code>、<code>I64</code> 对应 <code>int64</code>、<code>BF16</code> 对应 <code>bfloat16</code>、<code>F8_E4M3</code> 对应 <code>float8_e4m3fn</code>。传之前先过一遍映射表，别直接抄 header。</p>
+<p><strong>报错 5：<code>invalid shape, data type, or offset for tensor</code></strong></p>
+<p>现象：手工改过 header 之后打不开。</p>
+<p>原因：<code>shape</code> 的连乘乘以 dtype 字节宽度，必须等于 <code>END - BEGIN</code>。我试过声明 4 个 <code>F32</code>（应该 16 字节）却只给 <code>[0, 8]</code>，直接报这句。</p>
+<p>修法：改 offsets 之前先算字节数。另外手写 header 时注意 JSON 里的重复键 —— 我试过两个同名键，后一个覆盖前一个，结果 offsets 不连续，报的是 <code>invalid offset for tensor</code>。README 明说「Duplicate keys are disallowed. Not all parsers may respect this.」</p>
+<p>顺手给一张「误读别的文件」的对照表，都是同一台机器上试出来的：</p>
+<pre><code>pickle 文件  -> invalid header length
+.npy 文件    -> header too large
+空文件       -> header too small
+随机二进制   -> header too large
+纯 JSON 文本 -> header too large</code></pre>
+<p>最后一条值得留意：一个 73 字节的纯 JSON 文本文件，报的是 <code>header too large</code>，因为前 8 个字节 <code>{"w": {"</code> 被当成 u64 解出来是个天文数字。所以看到 <code>header too large</code> 别急着怀疑文件大，先怀疑「这根本不是 safetensors 文件」。</p>
+<h2>手工读一个文件：二十行可复制的代码</h2>
+<p>不用 safetensors 库，纯标准库加 numpy 就能把一个文件拆干净。这段代码我跑通了，输出与库的结果逐字节一致：</p>
+<pre><code>python -c "
+import struct, json, numpy as np
+DT = {'F32':np.float32,'F64':np.float64,'I64':np.int64,'I32':np.int32,'I16':np.int16,'I8':np.int8,'U8':np.uint8,'F16':np.float16}
+raw = open('m.safetensors','rb').read()
+n = int.from_bytes(raw[:8], 'little')
+hdr = json.loads(raw[8:8+n].decode('utf-8'))
+base = 8 + n
+print('header', n, 'data', len(raw)-base)
+for k, v in hdr.items():
+    if k == '__metadata__': continue
+    b, e = v['data_offsets']
+    arr = np.frombuffer(raw[base+b:base+e], dtype=DT[v['dtype']]).reshape(v['shape'])
+    print(k, v['dtype'], v['shape'], arr.ravel()[:6])
+"</code></pre>
+<p>这段的价值不在于「不用库」，而在于它把三个偏移口径同时摆在一屏里：<code>8</code> 是前缀长度，<code>n</code> 是 header 长度，<code>base+b</code> 才是绝对偏移。你把它和库的输出对一遍，前面三处错位就再也不会犯。</p>
+<p>顺带说一个边界：空张量是合法的。<code>shape=[0]</code> 的张量 <code>data_offsets</code> 是 <code>[0, 0]</code>，不占数据区；标量张量 <code>shape=[]</code>，占 4 个字节。只有 metadata 没有张量的文件也能生成，40 个字节，<code>keys()</code> 返回空列表。空字典则得到 16 个字节的文件（8 字节前缀加 <code>{}</code>）。</p>
+<h2>什么时候该用它</h2>
+<p>把 safetensors 和站内已经写过的两个格式摆在一起看，分工其实很清楚。</p>
+<p><a href="https://yaohehe.github.io/2026-11-22-gguf-header-tensor.html" class="internal-link">GGUF 那篇</a> 答的是「元数据读写为什么对不上」—— GGUF 把键值元数据和量化参数都塞进头部，读写两边对同一份数据的理解会漂移。safetensors 反过来，头部只描述布局、不描述语义，所以它不会漂移，但也帮不了你任何事。</p>
+<p><a href="https://yaohehe.github.io/2026-11-29-onnx-graphinput-initializer-opset.html" class="internal-link">ONNX 那篇</a> 答的是「计算图怎么描述」—— 节点、输入输出、算子集版本。safetensors 完全不碰计算图，它只管权重怎么存。</p>
+<p>所以选型可以压成一句话：要跨框架、要零反序列化风险、要能只读一个张量，选 safetensors；要带量化参数和模型元信息、单文件自描述，选 GGUF；要把图和权重一起交给推理引擎，选 ONNX。</p>
+<p>代价也要说清楚。safetensors 没有校验和、没有压缩、没有分片索引（分片是外面的 <code>index.json</code> 干的），格式层面也不存张量的语义名规范 —— <code>model.layers.0.attn/权重</code> 这种带点和斜杠甚至中文的名字我都试过，能存能读，全靠调用方自觉。安全性上它确实解决了 pickle 的任意代码执行问题，这是它存在的原始动机，但「安全」只覆盖反序列化这一步，不覆盖你按错误偏移切出来的数据。</p>
+<p>还有一条实测出来的：大端数组会被静默转成小端再存。<code>>f4</code> 的数组存进去，header 写 <code>F32</code>，数据区是小端字节，读回来值是对的。这个转换发生在 <code>_flatten</code> 里的 <code>byteswap(inplace=False)</code>，是正确行为，但意味着「存进去的字节」和「你手上的字节」不一样 —— 如果你在算校验和，别拿原始数组的 <code>tobytes()</code> 去比。</p>
+<h2>FAQ</h2>
+<p><strong>Q：<code>.safetensors</code> 和 pickle 格式的 <code>.bin</code> 能互相转吗，转了会丢什么？</strong></p>
+<p>能转，丢的是反序列化安全和懒加载。pickle 转 safetensors 必须先把整个对象图反序列化出来（这一步就已经执行了任意代码），再逐张量写出去。反过来 safetensors 转 pickle 没有任何好处，只是把风险加回来。真要转，注意 pickle 里的非张量对象（优化器状态里的 Python 对象、自定义类）没有对应的 dtype，只能丢。</p>
+<p><strong>Q：为什么我 <code>keys()</code> 的顺序和 <code>xxd</code> 看到的顺序不一样？</strong></p>
+<p>因为 <code>keys()</code> 返回的是排序后的名字，不是物理顺序。物理顺序按 dtype 字节宽度从大到小分组（8 字节的类型排在 1 字节的前面），组内按名字排。要物理顺序用 <code>offset_keys()</code>。</p>
+<p><strong>Q：<code>data_offsets</code> 的 <code>END</code> 是闭区间还是开区间？</strong></p>
+<p>开区间，也就是「再往后一个」。张量字节数等于 <code>END - BEGIN</code>。所以 <code>[0, 32]</code> 是 32 个字节，不是 33 个。</p>
+<p><strong>Q：文件里能不能塞非张量的东西，比如配置？</strong></p>
+<p>只有 <code>__metadata__</code> 这一个位置，而且是纯字符串到字符串的映射，值必须是 str。我试过传整数，直接 <code>TypeError: argument 'metadata': 'int' object is not an instance of 'str'</code>。要放结构化配置，序列化成 JSON 字符串塞进去，或者干脆放旁边一个 <code>config.json</code>。</p>
+<p><strong>Q：mmap 和 pread 两种后端在 Windows 上有区别吗？</strong></p>
+<p>在我这台机器上，numpy 后端两者行为几乎一样：读到的数据一致，耗时 1.1 毫秒对 0.7 毫秒（1 MB 张量），打开文件后删掉文件两者都还能读（因为打开时就持有了句柄），改磁盘字节后两者都读到新值。官方文档说 pread 在 Apple 芯片的 MPS 上有明显优势，Windows 上没有这个前提。传别的值会直接报 <code>backend "bogus" is invalid (expected one of: "mmap", "pread")</code>。</p>
+<p>---</p>
+<p><strong>实测边界</strong>：Windows 11（10.0.26300）、CPython 3.13.14、safetensors 0.8.0（2026-06-09 发布，PyPI 当前 latest）、numpy 2.3.1。safetensors 装在隔离目录 <code>tmp/stenv</code> 里，没污染主环境。BF16 只验证了失败路径，没做正向读取 —— 本机没装 <code>ml_dtypes</code>，也没下真实模型（huggingface.co 在本机直连不通，全部证据改用 pypi.org 与 github.com）。torch 后端未测，本机无 torch，关于 <code>force_contiguous=True</code> 的说法来自上游 PR 描述，不是我实测。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
