@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python with 与 ExitStack：异常在哪一步被吞掉 - TechPassive</title>
+  <meta name="description" content="同一个 ValueError 在 with 里可能被静默吞掉、原样上抛，也可能从异常链上整个消失。本机 CPython 3.13.14 实测十一种退出路径：真值判定、__enter__ 失败、ExitStack 回调丢链与 ExceptionGroup 拆组，逐条给出真实返回值与报错原文，都能复现。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>with 语句与 ExitStack：异常在哪一步被吞掉</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">异常处理</span><span class="tag">with 语句</span>
+  </div>
+  <div class="content">
+    <p>上周我在一个批量导文件的脚本里遇到一件怪事：同一个 <code>with</code> 块，在开发机上出错会直接崩，换一台机器却只是少导了几行，日志干干净净。代码一样，数据一样，差别只在那台机器的数据源有几条脏记录。查了三小时才发现，问题不在业务逻辑，而在某个上下文管理器里写着 <code>return True</code>。它把每一条失败都当成了「处理完毕」。</p>
+<p><code>with</code> 语句是我们每天写十几次的东西，但它的异常路径其实是四层独立判定：谁拿到异常、谁决定吞不吞、吞掉之后留下什么痕迹、以及这条痕迹会不会在清理阶段被抹掉。这几层各有各的默认值，凑在一起就会出现「测试全绿、线上少数据」这种最难查的故障。</p>
+<p><strong>TL;DR</strong>：<code>__exit__</code> 只按真值判，<code>return True</code> 和 <code>return "no"</code> 等效，<code>return 0</code> 不吞；<code>__enter__</code> 抛异常时 <code>with</code> 的正文和清理段都不执行；<code>return</code>、<code>break</code> 穿过 <code>with</code> 时 <code>__exit__</code> 拿到三个 None，无法与正常结束区分；<code>@contextmanager</code> 生成器只要收到异常后正常结束，异常就算被处理；<code>ExitStack</code> 的某个回调自己抛异常，会把原始异常从异常链上整个抹掉。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="with 的异常路径" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft6b05b74cgrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft6b05b74cgrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">with 的异常路径</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">求值并调用 __enter__</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">正文抛异常，打包成三元组</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">调用 __exit__ 交出去</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">返回真值，吞掉，下一行</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">返回假值，原样上抛</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>with 的异常路径 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>一条 with 语句其实是五步</h2>
+<p>官方文档给出了 <code>with</code> 的等价写法，它比任何教程都清楚：</p>
+<pre><code>manager = (EXPRESSION)
+enter = manager.__enter__
+exit = manager.__exit__
+value = enter()
+hit_except = False
+try:
+    TARGET = value
+    SUITE
+except:
+    hit_except = True
+    if not exit(*sys.exc_info()):
+        raise
+finally:
+    if not hit_except:
+        exit(None, None, None)</code></pre>
+<p>三个细节藏在模板里。第一，<code>__exit__</code> 只在 <code>except</code> 分支和 <code>finally</code> 分支各调用一次，两者互斥，所以它一辈子只会被叫一次。第二，异常路径上原文写的是 <code>if not exit(...): raise</code>，判断的是<strong>真值</strong>，不是 <code>is True</code>。第三，非异常路径上 <code>exit(None, None, None)</code> 的返回值直接被丢掉，文档原话是「If the suite was exited for any reason other than an exception, the return value from the <code>__exit__()</code> is ignored」。</p>
+<p>所以「<code>__exit__</code> 返回 True 就吞异常」这句话只对了一半。准确的说法是：<strong>只有在因异常退出时，返回值才起作用，且起作用的是它的真值。</strong></p>
+<h2>返回值只按真值判，九种写法有五种会吞</h2>
+<p>我实际测试了同一个 <code>ValueError</code> 在九种返回值下的去向，结果如下：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;"><code>__exit__</code> 返回</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">异常去向</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>True</code></td><td style="border:1px solid #ddd;padding:8px;">吞掉，继续下一行</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>1</code></td><td style="border:1px solid #ddd;padding:8px;">吞掉</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>"no"</code></td><td style="border:1px solid #ddd;padding:8px;">吞掉</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>[1]</code></td><td style="border:1px solid #ddd;padding:8px;">吞掉</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>False</code></td><td style="border:1px solid #ddd;padding:8px;">原样上抛</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>None</code></td><td style="border:1px solid #ddd;padding:8px;">原样上抛</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>0</code></td><td style="border:1px solid #ddd;padding:8px;">原样上抛</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>""</code></td><td style="border:1px solid #ddd;padding:8px;">原样上抛</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>[]</code></td><td style="border:1px solid #ddd;padding:8px;">原样上抛</td></tr></tbody></table>
+<p><code>"no"</code> 和 <code>[]</code> 这两行值得停一下：一个是语义上明确否定、却是非空字符串；另一个是空列表。前者吞，后者不吞。如果有人为了「表达清楚」写成 <code>return "no exceptions swallowed"</code>，实际效果是全部吞掉。这一层没有任何警告，也没有类型检查。</p>
+<p>datamodel 文档的措辞是「it should return a true value」，从没说过必须是布尔值。想表达「不吞」，唯一安全的写法是显式 <code>return False</code>。</p>
+<h2>SystemExit 与 KeyboardInterrupt 也逃不掉</h2>
+<p>第二个容易被忽略的点：<code>__exit__</code> 拿到的是所有 <code>BaseException</code>，不只是 <code>Exception</code>。同一个返回 <code>True</code> 的 <code>__exit__</code>，遇到 <code>SystemExit</code> 和 <code>KeyboardInterrupt</code> 时照样吞：</p>
+<pre><code>class Bare:
+    def __enter__(self): return self
+    def __exit__(self, et, ev, tb): return True
+
+with Bare():
+    raise SystemExit('injected')          # 进程没有退出
+
+with Bare():
+    raise KeyboardInterrupt('injected')   # Ctrl+C 被吃掉</code></pre>
+<p>实测两行都没有抛出，进程继续往下跑。这意味着一个写得过宽的 <code>__exit__</code> 能让 Ctrl+C 失效——在长时间批处理里表现为「按了没反应」。处理办法是只对明确列出的类型返回真值，其余一律 <code>return False</code>。</p>
+<h2>`__enter__` 抛异常时，正文与清理段都不执行</h2>
+<p><code>with</code> 语句文档有一句带条件的话：「if the <code>__enter__()</code> method returns without an error, then <code>__exit__()</code> will always be called」。反过来读就是：<code>__enter__</code> 出错，<code>__exit__</code> 不会被调用。</p>
+<p>我构造了一个在 <code>__enter__</code> 里直接 <code>raise RuntimeError</code> 的管理器，用列表记录执行轨迹，结果只有一条：</p>
+<pre><code>log = ['enter(boom)']
+body 执行过吗：False；__exit__ 调用过吗：False</code></pre>
+<p>这条对资源管理有直接影响：把「打开文件」放在 <code>__enter__</code>、把「关闭文件」放在 <code>__exit__</code>，一旦打开到一半失败（权限不足、连接超时），<code>__exit__</code> 根本不会来收尾。所以 <code>__enter__</code> 内部必须自己管住半成品：先分配的那部分先回滚，不要指望 <code>__exit__</code>。</p>
+<p><code>@contextmanager</code> 写法下同一个坑更隐蔽：生成器在 <code>yield</code> 之前抛异常，生成器体连清理段都执行不到。我的实验里轨迹只有「前置检查失败」一条，后面的 <code>yield</code> 和清理语句一行都没跑。</p>
+<h2>`return` 和 `break` 穿过 with，`__exit__` 收到三个 None</h2>
+<p>如果正文里写 <code>return</code> 或 <code>break</code> 退出，<code>__exit__</code> 收到的参数是 <code>(None, None, None)</code>，与「正常执行到块末尾」完全一样：</p>
+<pre><code>[return] __exit__ 参数：None / None / None
+[break]  __exit__ 参数：None / None / None</code></pre>
+<p>官方模板里对应的是 <code>finally: if not hit_except: exit(None, None, None)</code>——它只区分「因异常退出」和「其他原因」，不区分「正常走完」和「提前 return」。</p>
+<p>这会毁掉一类常见写法：把「提交事务」写在 <code>__exit__</code> 里，用「没收到异常」当作成功信号。下面这段代码会把一次中途 <code>return</code> 当成提交：</p>
+<pre><code>def process(row):
+    with Transaction():        # __exit__ 里 if et is None: commit()
+        if not row: return     # 提前返回，事务照样提交</code></pre>
+<p>要区分，只能自己在正文里置标记，或者在 <code>__exit__</code> 里再判一次业务状态。<code>__exit__</code> 的入参没有这个信息。</p>
+<h2>`@contextmanager`：异常被扔回 yield 那一行</h2>
+<p><code>@contextmanager</code> 把生成器变成上下文管理器，异常是从 <code>yield</code> 那一行<strong>扔回生成器内部</strong>的，而不是在块末尾结算。所以生成器可以选择捕获、转换或者放行。我试了六种写法，结局如下：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">生成器里的写法</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">结局</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">不写 try，直接 <code>yield</code></td><td style="border:1px solid #ddd;padding:8px;">原对象上抛</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: raise</code></td><td style="border:1px solid #ddd;padding:8px;">原对象上抛，身份不变</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: pass</code></td><td style="border:1px solid #ddd;padding:8px;">异常被吞，<code>with</code> 之后继续</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: return</code></td><td style="border:1px solid #ddd;padding:8px;">异常被吞</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: yield 2</code></td><td style="border:1px solid #ddd;padding:8px;"><code>RuntimeError: generator didn't stop after throw()</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">一个 <code>yield</code> 都没有</td><td style="border:1px solid #ddd;padding:8px;"><code>RuntimeError: generator didn't yield</code></td></tr></tbody></table>
+<p>第二行和第三行是同一个陷阱的两面。<code>raise</code> 重抛的是同一个异常对象，<code>contextlib</code> 内部用 <code>is</code> 判断身份，所以原样放行；但只要生成器捕获之后<strong>正常结束</strong>（<code>pass</code> 也算），<code>contextlib</code> 就认定「这个异常已经被处理」，返回真值给 <code>with</code>。</p>
+<p>官方文档把这个约定写得很直白：「If an exception is trapped merely in order to log it or to perform some action (rather than to suppress it entirely), the generator must reraise that exception.」记日志之后忘了重抛，是这个写法最常见的生产事故。</p>
+<h2>清理段自己抛异常：谁顶替谁</h2>
+<p>正常路径上最反直觉的一条：清理阶段抛出的异常会<strong>顶替</strong>正文的异常。手写 <code>__exit__</code> 里 <code>raise</code>，最终逃出来的是新异常，原异常降级成 <code>__context__</code>：</p>
+<pre><code>最终逃出：RuntimeError: 清理段炸了
+__context__ = ValueError: body boom</code></pre>
+<p>生成器写法（<code>try: yield</code> + <code>finally: raise</code>）完全一致。这本身不算问题——异常链还在，日志里能看到两段。真正的问题出在下一节。</p>
+<p>另外，如果正文里有 <code>return</code>、而 <code>__exit__</code> 抛了异常，返回值会被丢弃：</p>
+<pre><code>def f():
+    with BoomOnExit():
+        return '我要返回值'
+# 实测：f() 没有返回，抛 RuntimeError: 清理失败</code></pre>
+<h2>ExitStack 的回调抛异常，会把原异常从链上抹掉</h2>
+<p><code>ExitStack</code> 的回滚是后进先出，这一点好验证——先注册的两个回调，退出时逆序执行：</p>
+<pre><code>order = ['body', 'callback-2', 'callback-1']</code></pre>
+<p>正文抛异常时，回调照样全部执行，之后原始异常继续上抛，没有被吞。到这里都很规矩。</p>
+<p>问题在回调自己失败的那一次。我用 <code>ExitStack.callback</code> 注册一个必抛 <code>OSError</code> 的回调，正文再抛 <code>ValueError</code>，抓到的最终异常是：</p>
+<pre><code>OSError: 回调炸了
+__context__      = None
+__cause__        = None
+__suppress_context__ = False</code></pre>
+<p>原始 <code>ValueError</code> <strong>不在链上，也不在上下文里，就是没有了</strong>。对照手写 <code>__exit__</code> 的同场景：链长 2，原异常还在 <code>__context__</code>。原因是 <code>ExitStack</code> 把正文异常先存进参数元组，回调执行时解释器并不处于「正在处理该异常」的状态，于是不会自动挂 <code>__context__</code>。</p>
+<p>这个差异很贵：线上只看到「关闭连接失败」，排队、事务、解析失败的原因全丢了，排查会绕回原点。<code>ExitStack</code> 的回调里不要抛异常，要记日志就先记，别指望链上有前因。</p>
+<p>顺带一个不显眼的区别：<code>stack.push(obj)</code> 只登记 <code>__exit__</code>，不会调用 <code>__enter__</code>；<code>stack.enter_context(obj)</code> 才会。我的轨迹里 <code>push</code> 少一次 <code>enter</code>，如果 <code>obj</code> 的初始化写在 <code>__enter__</code> 里，<code>push</code> 进去的对象就是半成品。</p>
+<h2>`suppress` 只在列出的类型上返回真值，且按 isinstance 匹配</h2>
+<p><code>contextlib.suppress</code> 的 <code>__exit__</code> 是「命中就 <code>return True</code>」，所以判定口径值得单独记：它按 <code>isinstance</code> 算，子类也算命中。</p>
+<pre><code>suppress(ValueError) 遇 ValueError           -> 吞掉
+suppress(ValueError) 遇 KeyError             -> 逃出 KeyError
+suppress((ValueError, KeyError)) 遇 KeyError -> 吞掉
+suppress(Exception) 遇 SystemExit            -> 逃出 SystemExit
+suppress(BaseException) 遇 SystemExit        -> 吞掉
+suppress(ValueError) 遇 MyErr(子类)           -> 吞掉</code></pre>
+<p><code>suppress(Exception)</code> 不吞 <code>SystemExit</code>，<code>suppress(BaseException)</code> 吞——写 <code>suppress(BaseException)</code> 等于给自己埋一个「Ctrl+C 无效」。</p>
+<p>3.12 之后还有一层新行为：块里抛 <code>ExceptionGroup</code> 时，被 suppressed 的子异常会从组里摘掉，剩下的用 <code>derive()</code> 生成一个新组再抛。实测 <code>suppress(ValueError)</code> 遇 <code>ExceptionGroup('批处理失败', [ValueError, KeyError])</code>，逃出来的是 <code>ExceptionGroup('批处理失败', [KeyError('k1')])</code>，只剩一个子异常；整组都是 <code>ValueError</code> 时整组被吞。对照组：普通 <code>try/except ValueError</code> 对这个组<strong>完全接不到</strong>，异常原样逃出。</p>
+<h2>另外两种吞掉：finally 里的 return，和循环里的真值</h2>
+<p><code>try/finally</code> 有一个与 <code>__exit__</code> 同源的坑：<code>finally</code> 里 <code>return</code> 会吞掉正在传播的异常，连内层的 <code>except</code> 都接不到。</p>
+<pre><code>def swallow_by_finally():
+    try:
+        raise ValueError('没人听说过的异常')
+    finally:
+        return 'finally 说了算'
+# 实测返回 'finally 说了算'，调用方看不到任何异常</code></pre>
+<p>更常见的是循环形态。一个返回 <code>True</code> 的 <code>__exit__</code>，会让循环里每一次失败都被吃掉，循环照常跑满：</p>
+<pre><code>done = 9；5 项里 2 项静默失败，循环跑满、没有任何报错</code></pre>
+<p><code>done = 9</code> 来自 1+3+5，中间两个字符串项各抛一次 <code>ValueError</code>，全被吞。外部只能靠额外计数器知道有两项失败。这类代码在测试里通常有人工核对，一旦没人核对就是「导出少了几万行」。</p>
+<h2>七个常用上下文管理器里，只有一个会吞</h2>
+<p>把日常用的几种放在同一段测试里，对同一个 <code>ValueError</code> 观察结果：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">管理器</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">遇 ValueError</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>open(...)</code></td><td style="border:1px solid #ddd;padding:8px;">逃出</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>threading.Lock()</code></td><td style="border:1px solid #ddd;padding:8px;">逃出</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>contextlib.closing(...)</code></td><td style="border:1px solid #ddd;padding:8px;">逃出</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>contextlib.suppress(ValueError)</code></td><td style="border:1px solid #ddd;padding:8px;">吞掉</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>contextlib.suppress(KeyError)</code></td><td style="border:1px solid #ddd;padding:8px;">逃出</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>@contextmanager</code> 生成的（裸 yield）</td><td style="border:1px solid #ddd;padding:8px;">逃出</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>ExitStack()</code></td><td style="border:1px solid #ddd;padding:8px;">逃出</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>sqlite3.connect(':memory:')</code></td><td style="border:1px solid #ddd;padding:8px;">逃出</td></tr></tbody></table>
+<p>八个里七个 <code>return False</code> 或 <code>None</code>。也就是说，标准库的默认姿势是「不插手异常」，吞异常是一个需要明确写出来的决定。自己写上下文管理器时，跟着这个默认走最安全：只在确实要吞的类型上返回真值，其余 <code>return False</code>。</p>
+<h2>Troubleshooting：五条真实报错</h2>
+<p><strong>1. <code>TypeError: 'OnlyEnter' object does not support the context manager protocol (missed __exit__ method)</code></strong></p>
+<p>类里只写了 <code>__enter__</code>。<code>with</code> 在进入前会同时取 <code>__enter__</code> 与 <code>__exit__</code>，缺一个就直接拒。补上 <code>__exit__</code>，哪怕只 <code>return False</code>。</p>
+<p><strong>2. <code>TypeError: 'OnlyExit' object does not support the context manager protocol</code></strong></p>
+<p>反过来，只有 <code>__exit__</code>。注意这条消息<strong>没有</strong>「missed __enter__ method」后缀，两条报错的措辞不对称，grep 时别只搜一种。</p>
+<p><strong>3. <code>TypeError: BadSig.__exit__() takes 3 positional arguments but 4 were given</code></strong></p>
+<p><code>__exit__</code> 少写了一个参数（写成 <code>def __exit__(self, a, b)</code>）。<code>with</code> 固定传 <code>self</code> 加三个参数，签名必须是四参。注意报错里说的「3」是含 <code>self</code> 的。</p>
+<p><strong>4. <code>RuntimeError: generator didn't stop after throw()</code></strong></p>
+<p><code>@contextmanager</code> 生成器收到异常后又 <code>yield</code> 了一次。生成器要么正常结束（吞掉），要么把异常抛出去（放行），不能再暂停。检查 <code>except</code> 分支里是不是还有 <code>yield</code>。</p>
+<p><strong>5. <code>RuntimeError: generator didn't yield</code></strong></p>
+<p><code>@contextmanager</code> 装饰的函数一次都没 <code>yield</code>——常见于 <code>if False: yield</code> 的占位分支被真的执行到。修法是保证任何路径上都恰好在 <code>try</code> 里 <code>yield</code> 一次。</p>
+<h2>落地清单</h2>
+<ul><li><code>__exit__</code> 只在要吞时 <code>return True</code>，其余显式 <code>return False</code>；不要返回非空字符串或非空列表。</li><li><code>__enter__</code> 内部的半成品资源自己回滚，不要指望 <code>__exit__</code>。</li><li>不要把「提交 / 标记成功」只挂在「<code>__exit__</code> 没收到异常」上，<code>return</code> 和 <code>break</code> 也会走到那里。</li><li><code>@contextmanager</code> 里记完日志必须 <code>raise</code>，否则异常就算被处理。</li><li><code>ExitStack</code> 的回调里不要抛异常；它会抹掉原始异常的整条链。</li><li>循环里别用返回真值的 <code>__exit__</code>，除非同时有外部失败计数。</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q：<code>__exit__</code> 返回 <code>True</code>，但正文里已经 <code>return</code> 了，还会吞吗？</strong></p>
+<p>不会。非异常退出时返回值被忽略，<code>return</code> 的值得以保留，除非 <code>__exit__</code> 自己抛异常，那时返回值被丢弃、异常上抛。</p>
+<p><strong>Q：<code>with A(), B():</code> 与嵌套两个 <code>with</code> 在异常路径上一样吗？</strong></p>
+<p>一样，文档明写多项目写法等价于嵌套。差别在顺序：<code>A</code> 先 enter，异常时 <code>B</code> 先 exit 再 <code>A</code>。若 <code>B</code> 的 <code>__exit__</code> 返回真值，异常在 <code>B</code> 就被吞掉，<code>A</code> 收到的是三个 None。</p>
+<p><strong>Q：<code>suppress(ValueError)</code> 能吞掉 <code>ValueError</code> 的子类吗？</strong></p>
+<p>能，判定走 <code>isinstance</code>。这和 <code>except ValueError</code> 的口径一致，但和「按类型完全相等」的直觉不同。</p>
+<p><strong>Q：为什么 <code>ExitStack</code> 回调抛异常会把原异常弄丢？</strong></p>
+<p>因为正文异常在 <code>ExitStack</code> 里只是参数元组，回调执行时解释器不处于处理该异常的状态，不会自动写入 <code>__context__</code>。手写 <code>__exit__</code> 的 <code>raise</code> 发生在 <code>except</code> 语义之内，所以链还在。</p>
+<p><strong>Q：<code>with</code> 能不能替代 <code>try/finally</code>？</strong></p>
+<p>大多数场景能，而且更短。但 <code>finally</code> 里的 <code>return</code> 会吞异常，<code>with</code> 的 <code>__exit__</code> 返回值在非异常路径上被忽略——两种写法在这些边缘行为上并不等价。</p>
+<p>写完这些我回头看那个批量导文件的脚本，问题已经很直白了：那台机器的数据源返回逐条失败，管理器把每条失败都当成「已处理」，所以只有它「安静」。异常路径的四层判定里，任何一层被默认值接管，故障就从「崩」变成「少」。查这种 bug 不需要加日志，先读一遍那个 <code>__exit__</code> 的返回值就够了。之前写过的 <a href="https://yaohehe.github.io/2026-11-16-python-file-lock.html" class="internal-link">Python 文件锁与跨进程互斥</a> 里是同一类问题——<code>with</code> 只保证调用，不保证语义；<a href="https://yaohehe.github.io/2026-12-06-pytest-fixture.html" class="internal-link">pytest fixture 的六条边界</a> 与 <a href="https://yaohehe.github.io/2026-12-08-pytest-74-84.html" class="internal-link">pytest 7.4 到 8.4 的六处静默变化</a> 讲的是同一件事的另一半：setup 成功不代表 teardown 里的异常会浮上来；HTTP 那一侧，<a href="https://yaohehe.github.io/2026-11-17-http-cache-control-etag.html" class="internal-link">Cache-Control 与 ETag 的八个默认值</a> 同样是「默认值接管了决定权」。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>

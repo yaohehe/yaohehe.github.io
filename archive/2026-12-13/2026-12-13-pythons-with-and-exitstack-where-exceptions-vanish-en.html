@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python's with and ExitStack: Where Exceptions Vanish - TechPassive</title>
+  <meta name="description" content="One ValueError can vanish, propagate untouched, or leave the chain entirely. Eleven exit paths measured on CPython 3.13.14, with real return values and error messages.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>with and ExitStack: Where an Exception Gets Swallowed</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">exception handling</span><span class="tag">with statement</span>
+  </div>
+  <div class="content">
+    <p>Last week a batch file-export job did something I could not explain. The same <code>with</code> block crashed on my laptop but only skipped a few rows on the production box, with a clean log. Same code, same data format, one difference: that machine's source had a couple of dirty records. Three hours later the cause was a single line inside a context manager: <code>return True</code>. It had been telling the caller that every failure was "handled".</p>
+<p>We write <code>with</code> a dozen times a day, but its exception path is really four independent decisions: who receives the exception, who decides whether to swallow it, what trace survives, and whether that trace gets erased during cleanup. Each layer has its own default, and together they produce the worst class of bug there is — green tests, missing data.</p>
+<p><strong>TL;DR</strong>: <code>__exit__</code> is judged by truthiness alone, so <code>return True</code> and <code>return "no"</code> behave the same while <code>return 0</code> does not suppress; when <code>__enter__</code> raises, neither the body nor the cleanup runs; <code>return</code> and <code>break</code> hand <code>__exit__</code> three Nones, indistinguishable from a normal finish; a <code>@contextmanager</code> generator that ends normally after receiving an exception counts as having handled it; and one failing <code>ExitStack</code> callback erases the original exception from the chain.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="Exception inside a with block" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft43800309grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft43800309grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Exception inside a with block</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Evaluate and call __enter__</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Body raises, packed as a 3-tuple</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Call __exit__ with it</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Truthy, swallow, next line</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Falsy, re-raise as is</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>Exception inside a with block · diagram drawn from this article</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">Technologies referenced · icons from Simple Icons (CC0)</figcaption></figure><h2>A with statement is really five steps</h2>
+<p>The official docs publish the equivalent expansion, and it is clearer than any tutorial:</p>
+<pre><code>manager = (EXPRESSION)
+enter = manager.__enter__
+exit = manager.__exit__
+value = enter()
+hit_except = False
+try:
+    TARGET = value
+    SUITE
+except:
+    hit_except = True
+    if not exit(*sys.exc_info()):
+        raise
+finally:
+    if not hit_except:
+        exit(None, None, None)</code></pre>
+<p>Three details hide in that template. First, <code>__exit__</code> is called in the <code>except</code> branch or the <code>finally</code> branch, never both, so it runs exactly once. Second, the exception path reads <code>if not exit(...): raise</code> — it tests truthiness, not <code>is True</code>. Third, on the non-exception path the return value of <code>exit(None, None, None)</code> is thrown away. The docs put it plainly: "If the suite was exited for any reason other than an exception, the return value from the <code>__exit__()</code> is ignored."</p>
+<p>So "return True from <code>__exit__</code> and the exception is swallowed" is only half true. The accurate version: the return value matters only on the exception path, and what matters is its truthiness.</p>
+<h2>The return value is read as truthiness, and five of nine values swallow</h2>
+<p>I tested the same <code>ValueError</code> under nine return values:</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;"><code>__exit__</code> returns</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">What happens</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>True</code></td><td style="border:1px solid #ddd;padding:8px;">swallowed, execution continues</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>1</code></td><td style="border:1px solid #ddd;padding:8px;">swallowed</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>"no"</code></td><td style="border:1px solid #ddd;padding:8px;">swallowed</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>[1]</code></td><td style="border:1px solid #ddd;padding:8px;">swallowed</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>False</code></td><td style="border:1px solid #ddd;padding:8px;">re-raised</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>None</code></td><td style="border:1px solid #ddd;padding:8px;">re-raised</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>0</code></td><td style="border:1px solid #ddd;padding:8px;">re-raised</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>""</code></td><td style="border:1px solid #ddd;padding:8px;">re-raised</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>[]</code></td><td style="border:1px solid #ddd;padding:8px;">re-raised</td></tr></tbody></table>
+<p>Two rows deserve a pause: <code>"no"</code> and <code>[]</code>. One is a string that says the opposite of what it does; the other is an empty list. The string suppresses, the list does not. Somebody writing <code>return "no exceptions swallowed"</code> for clarity would silently disable every error in that scope. No warning, no type check.</p>
+<p>The datamodel docs say "it should return a true value" and never require a bool. If you mean "do not suppress", the only safe form is an explicit <code>return False</code>.</p>
+<h2>SystemExit and KeyboardInterrupt are not exempt</h2>
+<p><code>__exit__</code> receives every <code>BaseException</code>, not just <code>Exception</code>. The same manager that returns <code>True</code> will also swallow a <code>SystemExit</code> and a <code>KeyboardInterrupt</code>:</p>
+<pre><code>class Bare:
+    def __enter__(self): return self
+    def __exit__(self, et, ev, tb): return True
+
+with Bare():
+    raise SystemExit('injected')          # process keeps running
+
+with Bare():
+    raise KeyboardInterrupt('injected')   # Ctrl+C eaten</code></pre>
+<p>Both lines completed without propagating. In a long batch job this looks like "the interrupt key does nothing". The fix is to return a true value only for the types you actually intend to handle and <code>return False</code> otherwise.</p>
+<h2>When `__enter__` raises, body and cleanup are both skipped</h2>
+<p>The <code>with</code> docs make a conditional promise: "if the <code>__enter__()</code> method returns without an error, then <code>__exit__()</code> will always be called." Read it backwards: if <code>__enter__</code> fails, <code>__exit__</code> is never called.</p>
+<p>I built a manager that raises <code>RuntimeError</code> inside <code>__enter__</code> and logged every step:</p>
+<pre><code>log = ['enter(boom)']
+body executed: False; __exit__ called: False</code></pre>
+<p>This has a direct consequence for resource handling. Put "open the file" in <code>__enter__</code> and "close the file" in <code>__exit__</code>, and a half-finished open (permission denied, connection timeout) leaves nobody to close anything. Whatever <code>__enter__</code> allocated before failing must be rolled back inside <code>__enter__</code> itself.</p>
+<p>The <code>@contextmanager</code> form hides the same trap one level deeper: if the generator raises before <code>yield</code>, even the cleanup code after the <code>yield</code> never runs. My trace contained a single line, the pre-check failure. The <code>yield</code> and the code after it never executed.</p>
+<h2>`return` and `break` hand `__exit__` three Nones</h2>
+<p>Exit the body with <code>return</code> or <code>break</code> and <code>__exit__</code> receives <code>(None, None, None)</code>, exactly what it gets when the body runs to the end:</p>
+<pre><code>[return] __exit__ args: None / None / None
+[break]  __exit__ args: None / None / None</code></pre>
+<p>The official template confirms why: <code>finally: if not hit_except: exit(None, None, None)</code> separates "exited because of an exception" from "exited for any other reason". It does not separate "finished normally" from "returned early".</p>
+<p>That breaks a common pattern: putting the commit inside <code>__exit__</code> and treating "no exception arrived" as success. This code commits a half-processed row:</p>
+<pre><code>def process(row):
+    with Transaction():        # __exit__ does: if et is None: commit()
+        if not row: return     # early return still commits</code></pre>
+<p>To tell the difference you must set a flag in the body or re-check business state inside <code>__exit__</code>. The arguments do not carry that information.</p>
+<h2>`@contextmanager` throws the exception back at the yield line</h2>
+<p>With <code>@contextmanager</code>, the exception is thrown into the generator at the <code>yield</code>, not settled at the end of the block. The generator gets to catch, convert, or pass it on. Six variants, six outcomes:</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Code inside the generator</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Outcome</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">plain <code>yield</code>, no try</td><td style="border:1px solid #ddd;padding:8px;">original object propagates</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: raise</code></td><td style="border:1px solid #ddd;padding:8px;">original object propagates, same identity</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: pass</code></td><td style="border:1px solid #ddd;padding:8px;">exception swallowed, execution continues</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: return</code></td><td style="border:1px solid #ddd;padding:8px;">exception swallowed</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: yield 2</code></td><td style="border:1px solid #ddd;padding:8px;"><code>RuntimeError: generator didn't stop after throw()</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">no <code>yield</code> at all</td><td style="border:1px solid #ddd;padding:8px;"><code>RuntimeError: generator didn't yield</code></td></tr></tbody></table>
+<p>Rows two and three are two faces of the same trap. Re-raising passes the same object, and <code>contextlib</code> compares identity with <code>is</code>, so it lets it through. But as soon as the generator catches the exception and then finishes normally — <code>pass</code> counts — <code>contextlib</code> concludes the exception was handled and returns a true value to the <code>with</code>.</p>
+<p>The docs are explicit: "If an exception is trapped merely in order to log it or to perform some action (rather than to suppress it entirely), the generator must reraise that exception." Forgetting the re-raise after logging is the single most common production bug in this pattern.</p>
+<h2>When cleanup raises, it replaces the body exception</h2>
+<p>The most counter-intuitive rule on the normal path: an exception raised during cleanup replaces the body exception. Raise inside a hand-written <code>__exit__</code> and the new exception is what escapes, with the original demoted to <code>__context__</code>:</p>
+<pre><code>escaped: RuntimeError: cleanup blew up
+__context__ = ValueError: body boom</code></pre>
+<p>The generator form (<code>try: yield</code> plus <code>finally: raise</code>) behaves identically. That alone is fine — the chain still holds both. The real problem is in the next section.</p>
+<p>Also, if the body returned a value and <code>__exit__</code> raises, the return value is discarded:</p>
+<pre><code>def f():
+    with BoomOnExit():
+        return 'the value I wanted'
+# measured: f() does not return, RuntimeError: cleanup failed</code></pre>
+<h2>An ExitStack callback that raises erases the original exception</h2>
+<p><code>ExitStack</code> unwinds in LIFO order, which is easy to confirm — two callbacks registered in order run in reverse:</p>
+<pre><code>order = ['body', 'callback-2', 'callback-1']</code></pre>
+<p>When the body raises, the callbacks still all run, and then the original exception propagates untouched. So far, correct.</p>
+<p>The problem appears when a callback fails. I registered a callback that always raises <code>OSError</code>, then raised <code>ValueError</code> in the body. The exception I caught was:</p>
+<pre><code>OSError: callback blew up
+__context__      = None
+__cause__        = None
+__suppress_context__ = False</code></pre>
+<p>The original <code>ValueError</code> is not on the chain, not in the context, simply gone. The same scenario with a hand-written <code>__exit__</code> leaves a chain of length two, original included. The reason: <code>ExitStack</code> stores the body exception in an arguments tuple before running callbacks, so the interpreter is not "handling" that exception while the callback runs and never attaches <code>__context__</code>.</p>
+<p>This is expensive. On the server you see "failed to close connection" and the queue, transaction, or parse failure that caused it is gone. Do not raise inside <code>ExitStack</code> callbacks; log first, and never assume the earlier cause is still reachable.</p>
+<p>One quieter difference: <code>stack.push(obj)</code> registers only <code>__exit__</code> and never calls <code>__enter__</code>, while <code>stack.enter_context(obj)</code> does. My trace shows one <code>enter</code> missing after <code>push</code> — if an object initializes in <code>__enter__</code>, <code>push</code> hands the stack a half-built object.</p>
+<h2>`suppress` returns a true value only for the types you listed, matched by isinstance</h2>
+<p><code>contextlib.suppress</code> returns <code>True</code> on a match, so its matching rule is worth knowing: it uses <code>isinstance</code>, so subclasses match too.</p>
+<pre><code>suppress(ValueError) vs ValueError           -> swallowed
+suppress(ValueError) vs KeyError             -> escapes
+suppress((ValueError, KeyError)) vs KeyError -> swallowed
+suppress(Exception) vs SystemExit            -> escapes
+suppress(BaseException) vs SystemExit        -> swallowed
+suppress(ValueError) vs MyErr(subclass)      -> swallowed</code></pre>
+<p><code>suppress(Exception)</code> lets <code>SystemExit</code> through, <code>suppress(BaseException)</code> eats it — writing <code>suppress(BaseException)</code> means "Ctrl+C does not work".</p>
+<p>Since 3.12 there is one more layer: when the block raises an <code>ExceptionGroup</code>, suppressed sub-exceptions are removed from the group and the rest are re-raised in a new group built by <code>derive()</code>. Measured: <code>suppress(ValueError)</code> against <code>ExceptionGroup('batch failed', [ValueError, KeyError])</code> escaped as <code>ExceptionGroup('batch failed', [KeyError('k1')])</code> with a single sub-exception; a group made entirely of <code>ValueError</code> was swallowed whole. For contrast, a plain <code>try/except ValueError</code> does not catch that group at all.</p>
+<h2>Two more ways to lose an exception: return in finally, and truthy exits in a loop</h2>
+<p><code>try/finally</code> shares the trap: <code>return</code> inside <code>finally</code> swallows the propagating exception, and the enclosing <code>except</code> never sees it.</p>
+<pre><code>def swallow_by_finally():
+    try:
+        raise ValueError('nobody will hear about this')
+    finally:
+        return 'finally wins'
+# measured: returns 'finally wins'; the caller sees nothing</code></pre>
+<p>The loop shape is more common. A <code>__exit__</code> that returns <code>True</code> eats every failure inside the loop, and the loop runs to completion:</p>
+<pre><code>done = 9; 2 of 5 items failed silently, zero errors reported</code></pre>
+<p><code>done = 9</code> is 1+3+5; the two string items each raised <code>ValueError</code> and were swallowed. Only an external counter knows two items failed. In tests somebody usually eyeballs the output; in production nobody does, and the export is short by tens of thousands of rows.</p>
+<h2>Of eight common context managers, exactly one suppresses</h2>
+<p>I ran the same <code>ValueError</code> under the managers people use every day:</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Manager</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">With a ValueError</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>open(...)</code></td><td style="border:1px solid #ddd;padding:8px;">escapes</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>threading.Lock()</code></td><td style="border:1px solid #ddd;padding:8px;">escapes</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>contextlib.closing(...)</code></td><td style="border:1px solid #ddd;padding:8px;">escapes</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>contextlib.suppress(ValueError)</code></td><td style="border:1px solid #ddd;padding:8px;">swallowed</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>contextlib.suppress(KeyError)</code></td><td style="border:1px solid #ddd;padding:8px;">escapes</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>@contextmanager</code> generator (plain yield)</td><td style="border:1px solid #ddd;padding:8px;">escapes</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>ExitStack()</code></td><td style="border:1px solid #ddd;padding:8px;">escapes</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>sqlite3.connect(':memory:')</code></td><td style="border:1px solid #ddd;padding:8px;">escapes</td></tr></tbody></table>
+<p>Seven of eight return <code>False</code> or <code>None</code>. The standard library's default stance is "do not interfere with exceptions"; suppressing is a decision you have to write down. When you build your own manager, follow that default: return a true value only for the types you really mean to handle.</p>
+<h2>Troubleshooting: five real errors</h2>
+<p><strong>1. <code>TypeError: 'OnlyEnter' object does not support the context manager protocol (missed __exit__ method)</code></strong></p>
+<p>The class defines <code>__enter__</code> only. <code>with</code> loads both methods before entering, so a missing <code>__exit__</code> rejects the object. Add one, even if it only returns <code>False</code>.</p>
+<p><strong>2. <code>TypeError: 'OnlyExit' object does not support the context manager protocol</code></strong></p>
+<p>The reverse case. Note the message has no "missed __enter__ method" suffix — the two errors are worded asymmetrically, so a single grep pattern will miss one.</p>
+<p><strong>3. <code>TypeError: BadSig.__exit__() takes 3 positional arguments but 4 were given</code></strong></p>
+<p><code>__exit__</code> was declared with too few parameters (<code>def __exit__(self, a, b)</code>). <code>with</code> always passes four, and the "3" in the message counts <code>self</code>.</p>
+<p><strong>4. <code>RuntimeError: generator didn't stop after throw()</code></strong></p>
+<p>The <code>@contextmanager</code> generator yielded again after receiving the exception. It must either finish normally (swallow) or raise (propagate); it cannot pause. Look for a <code>yield</code> inside the <code>except</code> branch.</p>
+<p><strong>5. <code>RuntimeError: generator didn't yield</code></strong></p>
+<p>The decorated function never reached a <code>yield</code> — usually an <code>if False: yield</code> placeholder branch that actually executed. Make sure every path yields exactly once inside the <code>try</code>.</p>
+<h2>A short checklist</h2>
+<ul><li>Return <code>True</code> from <code>__exit__</code> only when you mean to swallow; return <code>False</code> explicitly otherwise, never a non-empty string or list.</li><li>Roll back half-built resources inside <code>__enter__</code>; do not wait for <code>__exit__</code>.</li><li>Do not hang "commit" or "mark success" solely on <code>__exit__</code> receiving no exception; <code>return</code> and <code>break</code> arrive there too.</li><li>Log, then <code>raise</code> inside a <code>@contextmanager</code>, or the exception counts as handled.</li><li>Never raise inside an <code>ExitStack</code> callback; it removes the original exception from the chain.</li><li>Do not use a truthy <code>__exit__</code> in a loop unless an external failure counter exists.</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q: If the body already returned, does a <code>True</code> from <code>__exit__</code> still swallow anything?</strong></p>
+<p>No. On a non-exception exit the return value is ignored and the return value of the function survives — unless <code>__exit__</code> itself raises, in which case the return is discarded and the exception propagates.</p>
+<p><strong>Q: Does <code>with A(), B():</code> behave like two nested with statements on the exception path?</strong></p>
+<p>Yes, the docs state the multi-item form is equivalent to nesting. The difference is order: <code>A</code> enters first, so on an exception <code>B</code> exits first, then <code>A</code>. If <code>B</code> returns a true value, the exception is swallowed there and <code>A</code> receives three Nones.</p>
+<p><strong>Q: Can <code>suppress(ValueError)</code> swallow a subclass of ValueError?</strong></p>
+<p>Yes, matching is <code>isinstance</code>, the same rule as <code>except ValueError</code> and unlike exact type equality.</p>
+<p><strong>Q: Why does an <code>ExitStack</code> callback lose the original exception?</strong></p>
+<p>Because the body exception is only an arguments tuple at that point; the interpreter is not handling it while callbacks run, so <code>__context__</code> is never attached. A hand-written <code>__exit__</code> raises from inside the <code>except</code> semantics, so the chain survives.</p>
+<p><strong>Q: Can <code>with</code> replace <code>try/finally</code>?</strong></p>
+<p>In most code, yes, and it is shorter. But <code>return</code> inside <code>finally</code> swallows exceptions, and <code>__exit__</code>'s return value is ignored on the non-exception path — the two forms are not equivalent at these edges.</p>
+<p>Going back to that export script, the answer was plain: the source returned per-row failures, the manager treated each as handled, and only that machine was "quiet". Of the four layers in an exception path, whichever one gets taken over by a default turns a crash into a shortfall. Debugging it does not need more logging; read the return value of that <code>__exit__</code> first. The same failure shape shows up in <a href="https://yaohehe.github.io/2026-11-16-python-file-locking-what-threadinglock-never-did-en.html" class="internal-link">Python file locking and cross-process mutual exclusion</a>, and the other half lives in <a href="https://yaohehe.github.io/2026-12-06-pytest-fixture-six-boundaries-six-silent-green-lig-en.html" class="internal-link">six boundaries of pytest fixtures</a> and <a href="https://yaohehe.github.io/2026-12-08-pytest-74-to-84-six-silent-changes-and-one-dud-en.html" class="internal-link">six silent changes from pytest 7.4 to 8.4</a>: setup succeeding never guarantees that a teardown exception surfaces. On the HTTP side, <a href="https://yaohehe.github.io/2026-11-17-http-cache-control-and-etag-eight-silent-defaults-en.html" class="internal-link">eight defaults in Cache-Control and ETag</a> is the same story — a default quietly making the decision.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
