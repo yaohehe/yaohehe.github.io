@@ -119,14 +119,14 @@ with Bare():
 with Bare():
     raise KeyboardInterrupt('injected')   # Ctrl+C eaten</code></pre>
 <p>Both lines completed without propagating. In a long batch job this looks like "the interrupt key does nothing". The fix is to return a true value only for the types you actually intend to handle and <code>return False</code> otherwise.</p>
-<h2>When `__enter__` raises, body and cleanup are both skipped</h2>
+<h2>When __enter__ raises, body and cleanup are both skipped</h2>
 <p>The <code>with</code> docs make a conditional promise: "if the <code>__enter__()</code> method returns without an error, then <code>__exit__()</code> will always be called." Read it backwards: if <code>__enter__</code> fails, <code>__exit__</code> is never called.</p>
 <p>I built a manager that raises <code>RuntimeError</code> inside <code>__enter__</code> and logged every step:</p>
 <pre><code>log = ['enter(boom)']
 body executed: False; __exit__ called: False</code></pre>
 <p>This has a direct consequence for resource handling. Put "open the file" in <code>__enter__</code> and "close the file" in <code>__exit__</code>, and a half-finished open (permission denied, connection timeout) leaves nobody to close anything. Whatever <code>__enter__</code> allocated before failing must be rolled back inside <code>__enter__</code> itself.</p>
 <p>The <code>@contextmanager</code> form hides the same trap one level deeper: if the generator raises before <code>yield</code>, even the cleanup code after the <code>yield</code> never runs. My trace contained a single line, the pre-check failure. The <code>yield</code> and the code after it never executed.</p>
-<h2>`return` and `break` hand `__exit__` three Nones</h2>
+<h2>return and break hand __exit__ three Nones</h2>
 <p>Exit the body with <code>return</code> or <code>break</code> and <code>__exit__</code> receives <code>(None, None, None)</code>, exactly what it gets when the body runs to the end:</p>
 <pre><code>[return] __exit__ args: None / None / None
 [break]  __exit__ args: None / None / None</code></pre>
@@ -136,7 +136,7 @@ body executed: False; __exit__ called: False</code></pre>
     with Transaction():        # __exit__ does: if et is None: commit()
         if not row: return     # early return still commits</code></pre>
 <p>To tell the difference you must set a flag in the body or re-check business state inside <code>__exit__</code>. The arguments do not carry that information.</p>
-<h2>`@contextmanager` throws the exception back at the yield line</h2>
+<h2>@contextmanager throws the exception back at the yield line</h2>
 <p>With <code>@contextmanager</code>, the exception is thrown into the generator at the <code>yield</code>, not settled at the end of the block. The generator gets to catch, convert, or pass it on. Six variants, six outcomes:</p>
 <table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Code inside the generator</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Outcome</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">plain <code>yield</code>, no try</td><td style="border:1px solid #ddd;padding:8px;">original object propagates</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: raise</code></td><td style="border:1px solid #ddd;padding:8px;">original object propagates, same identity</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: pass</code></td><td style="border:1px solid #ddd;padding:8px;">exception swallowed, execution continues</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: return</code></td><td style="border:1px solid #ddd;padding:8px;">exception swallowed</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>except ValueError: yield 2</code></td><td style="border:1px solid #ddd;padding:8px;"><code>RuntimeError: generator didn't stop after throw()</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">no <code>yield</code> at all</td><td style="border:1px solid #ddd;padding:8px;"><code>RuntimeError: generator didn't yield</code></td></tr></tbody></table>
 <p>Rows two and three are two faces of the same trap. Re-raising passes the same object, and <code>contextlib</code> compares identity with <code>is</code>, so it lets it through. But as soon as the generator catches the exception and then finishes normally — <code>pass</code> counts — <code>contextlib</code> concludes the exception was handled and returns a true value to the <code>with</code>.</p>
@@ -163,7 +163,7 @@ __suppress_context__ = False</code></pre>
 <p>The original <code>ValueError</code> is not on the chain, not in the context, simply gone. The same scenario with a hand-written <code>__exit__</code> leaves a chain of length two, original included. The reason: <code>ExitStack</code> stores the body exception in an arguments tuple before running callbacks, so the interpreter is not "handling" that exception while the callback runs and never attaches <code>__context__</code>.</p>
 <p>This is expensive. On the server you see "failed to close connection" and the queue, transaction, or parse failure that caused it is gone. Do not raise inside <code>ExitStack</code> callbacks; log first, and never assume the earlier cause is still reachable.</p>
 <p>One quieter difference: <code>stack.push(obj)</code> registers only <code>__exit__</code> and never calls <code>__enter__</code>, while <code>stack.enter_context(obj)</code> does. My trace shows one <code>enter</code> missing after <code>push</code> — if an object initializes in <code>__enter__</code>, <code>push</code> hands the stack a half-built object.</p>
-<h2>`suppress` returns a true value only for the types you listed, matched by isinstance</h2>
+<h2>suppress returns a true value only for the types you listed, matched by isinstance</h2>
 <p><code>contextlib.suppress</code> returns <code>True</code> on a match, so its matching rule is worth knowing: it uses <code>isinstance</code>, so subclasses match too.</p>
 <pre><code>suppress(ValueError) vs ValueError           -> swallowed
 suppress(ValueError) vs KeyError             -> escapes
