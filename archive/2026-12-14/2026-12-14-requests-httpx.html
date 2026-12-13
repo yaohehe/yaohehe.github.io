@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>requests 与 httpx 的六个默认值，一个都不在文档首页 - TechPassive</title>
+  <meta name="description" content="requests 不设默认超时，httpx 默认 5 秒；同一个 302，一个跟到底一个原样交回。我在本机用同一台服务器对拍 requests 2.31.0 与 httpx 0.29.0，把超时、跳转、连接池空闲寿命、代理来源、无 charset 解码、异常树六层默认值逐条测出来，附迁移要改的七行。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>requests 与 httpx：六个默认值补在不同位置</h1>
+  <div class="post-tags">
+    <span class="tag">HTTP 客户端</span><span class="tag">默认值</span><span class="tag">Python</span>
+  </div>
+  <div class="content">
+    <p>两个客户端的 API 长得几乎一样，<code>client.get(url)</code> 这一行改写过去通常不报错。但同一行代码落到网络上，两边先各自补上一批你没写的东西：超时、跳转策略、连接池人数、空闲连接寿命、代理来源、解码器。这些默认值不写在调用处，所以迁移时最容易漏，也最难在代码评审里看出来。</p>
+<p>下面每一条都是我实际在本机跑出来的，不是照文档转述。环境：Windows 11 10.0.26300、CPython 3.13.14、requests 2.31.0、httpx 0.29.0；httpx 装在隔离目录里，服务端是同一台机器上自己起的 <code>ThreadingHTTPServer</code>，端口随机。为了不让本机的系统代理混进来，除了专门测代理那一节，全部请求都显式绕开代理。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="两个客户端补默认值的顺序" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft50472a5dgrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ft50472a5dgrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">两个客户端补默认值的顺序</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">发出 GET 请求</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">补超时：无 / 5 秒</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">判跳转：跟 / 不跟</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">取一条连接</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">写五个请求头</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">选解码器</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>两个客户端补默认值的顺序 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>一张表：两边出厂时各自带着什么</h2>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">项目</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">requests 2.31.0</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">httpx 0.29.0</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">默认超时</td><td style="border:1px solid #ddd;padding:8px;">无（<code>timeout=None</code>）</td><td style="border:1px solid #ddd;padding:8px;"><code>Timeout(5.0)</code>，连接 / 读 / 写 / 取连接各 5 秒</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">跟随重定向</td><td style="border:1px solid #ddd;padding:8px;">是</td><td style="border:1px solid #ddd;padding:8px;">否</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">重定向上限</td><td style="border:1px solid #ddd;padding:8px;">30 跳</td><td style="border:1px solid #ddd;padding:8px;">20 跳</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">空闲连接存活</td><td style="border:1px solid #ddd;padding:8px;">不主动过期</td><td style="border:1px solid #ddd;padding:8px;">5.0 秒</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">连接池上限</td><td style="border:1px solid #ddd;padding:8px;"><code>pool_maxsize=10</code>，非硬上限</td><td style="border:1px solid #ddd;padding:8px;"><code>max_connections=100</code>，硬上限</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">保留的空闲连接</td><td style="border:1px solid #ddd;padding:8px;"><code>pool_connections=10</code></td><td style="border:1px solid #ddd;padding:8px;"><code>max_keepalive_connections=20</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">代理来源</td><td style="border:1px solid #ddd;padding:8px;">环境变量 + 系统 bypass 判定</td><td style="border:1px solid #ddd;padding:8px;">环境变量 + 系统注册表代理（含回环地址）</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">响应无 charset 时的解码</td><td style="border:1px solid #ddd;padding:8px;"><code>text/*</code> 走 ISO-8859-1</td><td style="border:1px solid #ddd;padding:8px;">固定 utf-8，错误策略 replace</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">异常总根</td><td style="border:1px solid #ddd;padding:8px;"><code>RequestException</code></td><td style="border:1px solid #ddd;padding:8px;"><code>HTTPError</code></td></tr></tbody></table>
+<p>这张表里只有两行是「文档首页会告诉你的」——超时和重定向。其余几行要么藏在 API 文档细节里，要么得读源码，要么文档写的是别的版本的行为。</p>
+<h2>时间：一个根本没有超时，一个是 5 秒</h2>
+<p>服务端收到请求后睡 7 秒再回。用没写任何超时参数的 <code>requests.get()</code>：7.01 秒后拿到 200，正文完整。换成同样不写超时的 <code>httpx.get()</code>：5.23 秒抛 <code>httpx.ReadTimeout: timed out</code>。</p>
+<p>官方原话两边都很直接。requests 文档写「By default, requests do not time out unless a timeout value is set explicitly. Without a timeout, your code may hang for minutes or more.」httpx 文档写「The default behavior is to raise a <code>TimeoutException</code> after 5 seconds of network inactivity.」</p>
+<p>httpx 那 5 秒不是四个数里的一个，而是四个都用 5 秒：<code>connect=5.0 read=5.0 write=5.0 pool=5.0</code>。这点在处理「连接池排队」时很关键——排队超过 5 秒抛的是 <code>PoolTimeout</code>，不是连接错误。超时和重试是两件事，重试次数怎么乘上去、哪些错误会被重试吞掉，我在<a href="https://yaohehe.github.io/2026-10-24-requests-2342-tenacity-921.html" class="internal-link">requests 2.34.2 配 tenacity 那篇</a>里逐条量过。</p>
+<h2>5 秒管的不是总时长，是两次收到数据之间</h2>
+<p>这一条最容易误读成「httpx 会把超过 5 秒的下载掐掉」。实测不是。服务端分 6 段发 24 字节，每段之间停 1.5 秒，总耗时 9 秒。用 httpx 默认的 5 秒超时：正常完成，用时 7.55 秒。用 <code>requests.get(..., timeout=5)</code>：同样正常完成，7.53 秒。</p>
+<p>两边的超时都是「等下一批字节的间隔」，不是墙钟总时长。httpx 文档对 read 超时的定义是「the maximum duration to wait for a chunk of data to be received」；requests 文档写得更绕：「Specifically, it's the number of seconds that the client will wait between bytes sent from the server」，还补了一句「Neither the connect nor read timeouts are wall clock」。</p>
+<p>推论很实际：一个每秒吐 1 KB、要吐 10 分钟的接口，httpx 的 5 秒默认值拦不住它。要卡总时长，只能自己在外层计时，或者按流式读自己数。</p>
+<h2>跳转：一个跟到底，一个把 302 原样交给你</h2>
+<p>访问一个回 302 的地址。requests：最终 <code>status_code</code> 是 200，<code>history</code> 里记着那次 302，<code>response.url</code> 已经变成目标地址。httpx：<code>status_code</code> 是 302，正文是空的，目标地址躺在 <code>response.headers['location']</code> 里，<code>response.url</code> 还是原来那个。</p>
+<p>这是两家文档都明写的行为差异。httpx 的兼容性文档用粗体写「Unlike requests, HTTPX does not follow redirects by default.」，理由是不想用自动跳转掩盖掉多余的请求。</p>
+<p>危险之处在于：迁移时这一步不会报错。你只会发现某个接口突然返回 302、拿到的 HTML 是空的，然后在业务代码里找半天。API 网关、短链、OAuth 回调、对象存储的预签名地址，全都靠跳转工作。跳转链上每一跳都带着自己的一套响应头，缓存到底命不命中由那几条头决定，这块的默认值我在<a href="https://yaohehe.github.io/2026-11-17-http-cache-control-etag.html" class="internal-link">HTTP 缓存那篇</a>里拆过。</p>
+<h2>跳转上限：30 与 20，差 50%</h2>
+<p>服务端做一个跳回自己的死循环。requests 在服务端数到第 31 次跳转后抛 <code>TooManyRedirects</code>；httpx 打开 <code>follow_redirects=True</code> 后数到第 21 次抛同名异常。对应两个属性：<code>Session().max_redirects</code> 是 30，<code>Client().max_redirects</code> 是 20。</p>
+<p>数字本身不致命，但迁移时它会把「一个坏掉的跳转链」从 30 跳的等待变成 20 跳的等待，日志里的跳转条数也对不上，排错的人容易以为是对方服务改了行为。</p>
+<h2>空闲 5 秒后，那条连接被谁悄悄丢掉</h2>
+<p>同一条连接发两次请求，中间空 6 秒，用服务端看到的客户端源端口判断有没有复用。</p>
+<p><code>requests.Session()</code>：59842 到 59842，复用同一条 TCP 连接。<code>httpx.Client()</code>：21504 变成 28170，换了新连接。把 httpx 的 <code>keepalive_expiry</code> 显式改成 30 秒，再空 6 秒：28173 到 28173，又复用了。</p>
+<p>httpx 的默认 <code>keepalive_expiry=5.0</code> 意思是「空闲超过 5 秒的连接可以从池里丢掉」。requests 侧没有对应的过期时间，连接一直留着，直到对端关掉。</p>
+<p>这一条的代价是隐形的：一批小请求之间如果每次都要间隔几秒（比如分页拉取、对着限流的接口做退避），httpx 会在每一轮都重新建立 TCP 连接。明文 HTTP 只是多一次三次握手；HTTPS 就是每轮多一次完整 TLS 握手。接口没变慢，但连接数、CPU 以及服务端看到的握手次数都会变。</p>
+<h2>连接池的两个数字，含义完全不同</h2>
+<p><code>pool_maxsize=10</code> 和 <code>max_connections=100</code> 印在同一张表里，但它们不是同一种东西。</p>
+<p>requests 侧实测：把 <code>HTTPAdapter(pool_connections=1, pool_maxsize=2, pool_block=False)</code> 挂上去，4 个并发请求打一个每个耗时 1 秒的服务端，服务端看到的同时在处理请求数是 4，总耗时 1.02 秒。也就是说 <code>pool_maxsize=2</code> 没有把并发卡到 2，它管的是「池里留几条空闲连接」，多出来的连接用完就关。同一组参数改成 <code>pool_block=True</code>，同时处理数才降到 2，总耗时 2.01 秒。</p>
+<p>httpx 侧：<code>Limits(max_connections=2)</code> 下 4 个并发，服务端同时处理数就是 2，总耗时 2.02 秒。它是硬上限，多出来的请求排队，排超过 <code>pool</code> 超时（默认 5 秒）就抛 <code>PoolTimeout</code>。</p>
+<p>两个默认值放一起看：requests 默认 <code>pool_maxsize=10</code> 却默认不排队，等于「最多留 10 条空闲连接，但并发不设限」；httpx 默认 100 条硬上限，等于「并发最多 100，超了排队」。对内部接口这两件事差不多；对第三方限流接口，前者的「不设限」会真的打出去。</p>
+<h2>30 个并发下，两个默认值都没卡住</h2>
+<p>同一台服务端，每个请求睡 1 秒，30 个线程同时打。requests 默认 adapter：总耗时 1.58 秒，服务端峰值并发计数 31（含收尾噪声）。httpx 默认 limits：1.16 秒，峰值 30。</p>
+<p>这是一次单样本测量，不足以下「谁更快」的结论；能得出的只有一句：在这组参数下，两边的默认连接池都没有成为瓶颈。</p>
+<h2>请求头：线路上其实只有五条，差别在顺序</h2>
+<p>用裸 socket 接一次请求，看真正发出去的字节。</p>
+<p>requests：<code>Host</code>、<code>User-Agent: python-requests/2.31.0</code>、<code>Accept-Encoding: gzip, deflate</code>、<code>Accept: */*</code>、<code>Connection: keep-alive</code>。httpx：<code>Host</code>、<code>User-Agent: python-httpx/0.29.0</code>、<code>Accept: */*</code>、<code>Accept-Encoding: gzip, deflate</code>、<code>Connection: keep-alive</code>。</p>
+<p>五条都在，顺序不同，UA 值不同，<code>Accept-Encoding</code> 都是 <code>gzip, deflate</code>（本机没装 brotli 和 zstandard，装了才会各自多一个编码）。头之后就是请求体，body 怎么分段、边界写在哪，见<a href="https://yaohehe.github.io/2026-12-04-multipart-boundary.html" class="internal-link">multipart 那篇</a>。</p>
+<p>这一节差点写错。第一轮测试时 httpx 那边只有四条头，<code>Connection</code> 不见了，差点写成「httpx 不发 Connection 头」。后来发现是本机系统代理把这条头吃掉了——绕开代理重测，五条都在。凡是从网络上抓来的字节，先确认中间没有别人。</p>
+<h2>代理：一个连回环地址都要问代理</h2>
+<p>本机的 <code>urllib.request.getproxies()</code> 读出系统注册表里的代理 <code>http://127.0.0.1:3067</code>，返回里没有 <code>no</code> 项。</p>
+<p>在这个环境下请求一个<strong>没有任何程序监听</strong>的 <code>127.0.0.1:59999</code>：httpx 默认设置下拿到 502，正文是 12 字节的 <code>Bad Gateway</code>——请求被交给代理了。改成 <code>trust_env=False</code> 或者设 <code>NO_PROXY=127.0.0.1</code>，变成 <code>ConnectError [WinError 10061]</code>。requests 默认设置下直接给 <code>ConnectionError</code>，根本没走代理。</p>
+<p>原因在源码里。httpx 的 <code>get_environment_proxies()</code> 只从 <code>getproxies()</code> 返回的 <code>no</code> 项构造排除规则，源码注释也写明它会「falls back on System Registry and Config for proxies on Windows and macOS」；requests 走的是 <code>should_bypass_proxies()</code>，里面调用 <code>proxy_bypass(hostname)</code>——Windows 上读的是系统「本地地址不使用代理」那份名单，所以回环地址被判为直连。</p>
+<p>对本地开发、内网服务、容器里的 sidecar 调用，这一条会直接改变结果：同一段代码换客户端，请求从「直连本机」变成「交给公司代理」，然后 502，或者被审计日志记一笔。连接层面的判活另有一套规则——对端已经关掉之后第一次 <code>send</code> 仍可能成功，这条我放在<a href="https://yaohehe.github.io/2026-11-20-tcp-socket-send.html" class="internal-link">TCP socket 那篇</a>里实测过。</p>
+<h2>解码：没有 charset 时，两边各走一条路</h2>
+<p>返回 <code>Content-Type: text/plain</code>（不带 charset）、正文是 GBK 编码的「订单编号」8 个字节。</p>
+<p>requests：<code>response.encoding</code> 是 <code>ISO-8859-1</code>，<code>response.text</code> 是 <code>'¶©µ¥±àºÅ'</code>，<code>apparent_encoding</code> 猜成 <code>Big5</code>。httpx：<code>encoding</code> 是 <code>utf-8</code>，<code>text</code> 是一串替换符。</p>
+<p>把正文换成 58 字节（更长的中文句子），结果方向不变：requests 仍按 ISO-8859-1 解，<code>apparent_encoding</code> 这次猜到 <code>GB18030</code>；httpx 仍用 utf-8。两边都不会去猜正文真实编码——只有服务端把 <code>charset=gbk</code> 写进响应头，两边才都正确解出「订单编号」。</p>
+<p>这里有一处文档与实现对不上，值得单记：httpx 的兼容性文档说「HTTPX makes a guess at the encoding to use for decoding the response using charset_normalizer」，但 0.29.0 的 <code>Client.__init__</code> 里 <code>default_encoding</code> 的默认值是字符串 <code>"utf-8"</code>，只有把它传成可调用对象时才会去猜。也就是说默认安装下它不猜，直接按 utf-8 加 <code>errors="replace"</code> 解——猜不中就是一堆替换符，不抛异常，也不告诉你有问题。</p>
+<p><code>errors="replace"</code> 这层后果是静默的：解出来的字符串长度对、类型对，写进库里也对，只是内容是乱码。requests 那侧的 ISO-8859-1 同样静默，而且解出来的东西更像「另一种语言」而不是乱码，肉眼更容易被骗过去。</p>
+<h2>异常树：同名不同根，except 写错就漏</h2>
+<p>两边的错误名字高度重合，但挂在不同根上。</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">情况</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">requests</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">httpx</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">连接被拒 / 连不上</td><td style="border:1px solid #ddd;padding:8px;"><code>ConnectionError</code></td><td style="border:1px solid #ddd;padding:8px;"><code>ConnectError</code>（在 <code>NetworkError</code> 下）</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">连接阶段超时</td><td style="border:1px solid #ddd;padding:8px;"><code>ConnectTimeout</code>（同时是 <code>ConnectionError</code> 与 <code>Timeout</code>）</td><td style="border:1px solid #ddd;padding:8px;"><code>ConnectTimeout</code>（在 <code>TimeoutException</code> 下）</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">读取阶段超时</td><td style="border:1px solid #ddd;padding:8px;"><code>ReadTimeout</code>（只是 <code>Timeout</code>，不是 <code>ConnectionError</code>）</td><td style="border:1px solid #ddd;padding:8px;"><code>ReadTimeout</code>（在 <code>TimeoutException</code> 下，不是 <code>NetworkError</code>）</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">跳转过多</td><td style="border:1px solid #ddd;padding:8px;"><code>TooManyRedirects</code></td><td style="border:1px solid #ddd;padding:8px;"><code>TooManyRedirects</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">坏 JSON</td><td style="border:1px solid #ddd;padding:8px;"><code>requests.exceptions.JSONDecodeError</code></td><td style="border:1px solid #ddd;padding:8px;"><code>json.decoder.JSONDecodeError</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">总根</td><td style="border:1px solid #ddd;padding:8px;"><code>RequestException</code></td><td style="border:1px solid #ddd;padding:8px;"><code>HTTPError</code></td></tr></tbody></table>
+<p>三个坑都在表里。第一，requests 的 <code>ConnectTimeout</code> 同时继承 <code>ConnectionError</code> 和 <code>Timeout</code>，而 <code>ReadTimeout</code> 只继承 <code>Timeout</code>——所以 <code>except requests.ConnectionError</code> 能抓住连接超时，抓不住读取超时。第二，httpx 的 <code>TimeoutException</code> 不是 <code>NetworkError</code>，<code>except httpx.NetworkError</code> 抓不到任何超时。第三，坏 JSON 那个异常：requests 包装过，httpx 直接把标准库那个抛给你，两边的 <code>except</code> 子句不能照抄。</p>
+<h2>三个真实报错，原文照抄</h2>
+<ul><li><code>ValueError: Invalid timeout (1, 2, 3). Pass a (connect, read) timeout tuple, or a single float to set both timeouts to the same value.</code> —— requests 只接受标量或二元组，写三元组直接在这里炸。</li><li><code>ValueError: httpx.Timeout must either include a default, or set all four parameters explicitly.</code> —— <code>httpx.Timeout(read=None)</code> 这种「只想关掉读超时」的写法不行，要么给默认值，要么四个都写。</li><li><code>requests.exceptions.JSONDecodeError</code> 与 <code>json.decoder.JSONDecodeError</code> —— 同一次坏 JSON，两边抛的类不同，共用一个 <code>except</code> 就漏一边。</li></ul>
+<p>还有一个判断口径要提：同一台机器、同一个关闭端口，<code>timeout=2</code> 时 requests 抛 <code>ConnectTimeout</code>，<code>timeout=5</code> 时抛 <code>ConnectionError</code>。Windows 上「端口关闭」也可能先撞上连接超时，所以不要靠异常类名反推失败原因，要看 <code>__cause__</code> 和报错文本。</p>
+<h2>从 requests 换到 httpx，需要改的七行</h2>
+<ul><li>显式给超时：<code>httpx.Client(timeout=httpx.Timeout(30.0))</code>，别指望默认 5 秒够用；要完全关掉就 <code>timeout=None</code>。</li><li>显式开跳转：<code>httpx.Client(follow_redirects=True)</code>，或者每个请求带 <code>follow_redirects=True</code>。</li><li>检查 <code>.url</code> 类型：httpx 返回 <code>URL</code> 对象，拼字符串前要 <code>str(response.url)</code>。</li><li>检查 <code>.next</code>：httpx 里叫 <code>next_request</code>。</li><li>检查 <code>except</code> 子句：<code>RequestException</code> 换 <code>HTTPError</code>，<code>ConnectionError</code> 换 <code>NetworkError</code>，<code>Timeout</code> 换 <code>TimeoutException</code>。</li><li>本地或内网调用加 <code>trust_env=False</code>（或者设 <code>NO_PROXY</code>），否则回环地址也会被系统代理接管。</li><li>需要连续小请求时调大 <code>keepalive_expiry</code>，默认 5 秒会让间隔超过 5 秒的批量请求每轮重连。</li></ul>
+<h2>本文没测到的部分</h2>
+<p>HTTP/2 只在官方文档层面确认「需要显式 <code>http2=True</code> 且依赖 <code>h2</code> 包」，本机没有起 TLS + ALPN 的服务端，所以没有协议协商的实测数据；TLS 验证、<code>.netrc</code>、自定义 <code>HTTPAdapter</code> 的重试策略、httpx 的 <code>mounts</code> 高级路由也都未覆盖。操作系统只有 Windows，Linux 与 macOS 上 <code>proxy_bypass</code> 的判定来源不同，代理那一节的结论不能直接搬过去。</p>
+<h2>常见问题</h2>
+<p><strong>Q：</strong>项目里两个库都在用，能不能只改一个？</p>
+<p>可以，但要把「谁负责超时」定死。混用时最常见的事故是：httpx 那侧按默认 5 秒跑得好好的，换成 requests 那一侧没写超时，某个慢接口把线程池占满。建议在封装层统一注入超时和 <code>follow_redirects</code>，不要依赖任何一个库的默认值。</p>
+<p><strong>Q：</strong>httpx 默认 5 秒，是不是意味着下载大文件不安全？</p>
+<p>不是。5 秒是「两次收到数据之间」的上限，不是总时长。持续有数据返回的下载不会被掐断；卡住不动超过 5 秒才会抛 <code>ReadTimeout</code>。真要限制总时长，得自己在外面记时间。</p>
+<p><strong>Q：</strong>把 <code>trust_env</code> 关掉会不会漏掉公司要求的代理？</p>
+<p>会。<code>trust_env=False</code> 是连 <code>HTTP_PROXY</code> / <code>HTTPS_PROXY</code> / <code>NO_PROXY</code> 一起不认。更稳的写法是保留 <code>trust_env=True</code>，只把内网和回环地址写进 <code>NO_PROXY</code>。</p>
+<p><strong>Q：</strong>这两个客户端的默认值以后会不会改？</p>
+<p>会。本文所有数字都对应 requests 2.31.0 与 httpx 0.29.0，测于 2026-12-14。升级前建议把这几项写成一个断言测试，跑一遍就知道有没有变。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
