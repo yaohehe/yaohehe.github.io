@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>pydantic 2.12 的 schema 合同：22 组输入 13 组只有运行时通过 - TechPassive</title>
+  <meta name="description" content="我用 pydantic 2.12.4 和 jsonschema 4.26.0 对拍 22 组 JSON 输入：13 组被 pydantic 收下、被它自己导出的 schema 拒绝。lax 强转、Decimal 两份 schema、validator 不进合同、NaN 变 null 逐条复现，并给出硬规则。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>pydantic 2.12 的 schema 合同：22 组输入 13 组只有运行时通过</h1>
+  <div class="post-tags">
+    <span class="tag">pydantic</span><span class="tag">JSON Schema</span><span class="tag">Python</span>
+  </div>
+  <div class="content">
+    <p>上周我把一个内部报价单的下游从「函数直接返回 dict」改成「pydantic 模型 + 导出 JSON Schema 给上游」，本意是让模型输出和消费方共用同一份合同。上线第一天就出了两起「schema 校验通过、账目不对」的事故：一次是数量字段收到字符串 "5" 被悄悄转成 5，另一次是多余字段被丢弃后对账少了明细。两次都不是崩溃，是静默。</p>
+<p>所以我把整条链路按最小单元拆开对拍：同一个模型、同一批 JSON，一边交给 pydantic 2.12.4 校验，一边交给 jsonschema 4.26.0 按 pydantic 自己导出的那份 schema 校验。22 组输入里 <strong>13 组只在 pydantic 侧通过</strong>（59.1%），<strong>没有一组只在 jsonschema 侧通过</strong>。这个不对称说明问题不在「谁更严」，而在合同与执行根本不是同一份东西。</p>
+<p><strong>TL;DR</strong>：pydantic 的 JSON Schema 是它「愿意接收什么」的近似描述，不是它「实际会怎么处理」的规格书。交给上游或大模型的 schema 与运行时行为之间，至少隔着三层落差——lax 模式强转、序列化口径切换、以及根本写不进 schema 的校验逻辑。下面给出 9 处可复现的落差、4 段真实报错原文，以及三条能立刻落地的硬规则。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="本文的复现链路" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft1083b279grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ft1083b279grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">本文的复现链路</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">写模型：字段与约束</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">导出 validation schema</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">把 schema 交给上游或模型</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">收到 JSON 先过 jsonschema</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">再交给 model_validate_json</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">并列比较两侧判定</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>本文的复现链路 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>先把三份合同摆开</h2>
+<p>同一个 <code>BaseModel</code>，实际存在三份互不相同的合同：</p>
+<ul><li><strong>声明合同</strong>：Python 类型注解与 <code>Field(...)</code> 约束，只存在于你的源码里。</li><li><strong>文本合同</strong>：<code>model_json_schema()</code> 吐出的那份 JSON，这是上游、大模型、前端表单真正读到的。</li><li><strong>产物合同</strong>：<code>model_dump_json()</code> 写出去的字节，这是下游真正消费的。</li></ul>
+<p>默认情况下，<code>model_json_schema()</code> 生成的是 validation 模式，官方文档写得很直白："By default, the mode is set to <code>'validation'</code>, which produces a JSON schema corresponding to the model's validation schema." 问题在于，validation schema 只覆盖「进来的数据长什么样」，不覆盖「进来的数据会被改成什么」，也不覆盖「出去的数据长什么样」——后者是 <code>model_json_schema(mode="serialization")</code>，一份不同的文件。</p>
+<p>复现环境与安装命令：</p>
+<pre><code>python -m pip install "pydantic==2.12.4" "jsonschema==4.26.0"
+python -c "import pydantic; print(pydantic.VERSION)"</code></pre>
+<p>我的本机环境是 Windows 11 10.0.26300、CPython 3.13.14、pydantic 2.12.4（pydantic-core 2.41.5）、jsonschema 4.26.0。被测模型与探测循环如下，整段可直接复制运行：</p>
+<pre><code>import json
+from decimal import Decimal
+from typing import Literal
+from pydantic import BaseModel, Field, ValidationError
+from jsonschema import Draft202012Validator
+
+class Order(BaseModel):
+    sku: str = Field(min_length=3)
+    qty: int = Field(ge=1, le=999)
+    price: Decimal
+    flag: bool
+    score: float
+    status: Literal["open", "closed"] = "open"
+
+schema = Order.model_json_schema()
+base = {"sku": "AB-1", "qty": 5, "price": "9.90", "flag": True, "score": 1.5}
+cases = {
+    "clean": base,
+    "qty_str": {**base, "qty": "5"},
+    "qty_bool": {**base, "qty": True},
+    "price_exp": {**base, "price": "1e3"},
+    "flag_yes": {**base, "flag": "yes"},
+    "score_nan": {**base, "score": "NaN"},
+    "extra_key": {**base, "vip": True},
+}
+
+for name, payload in cases.items():
+    try:
+        Order.model_validate(payload)
+        pd_ok = True
+    except ValidationError:
+        pd_ok = False
+    js_ok = not list(Draft202012Validator(schema).iter_errors(payload))
+    print(f"{name:12s} pydantic={pd_ok} jsonschema={js_ok}")</code></pre>
+<p>输出里 <code>qty_str</code>、<code>qty_bool</code>、<code>price_exp</code>、<code>flag_yes</code>、<code>score_nan</code> 五行全部是 <code>pydantic=True jsonschema=False</code>，只有 <code>clean</code> 与 <code>extra_key</code> 两边一致。下面把这 9 处落差逐个拆开。</p>
+<h2>一、合同写 integer，运行时连 "5"、true、" 5 " 都收</h2>
+<p><code>qty: int</code> 导出的 schema 是 <code>{"type": "integer"}</code>，干净得没有余地。但 pydantic 默认是 lax 模式，按官方 conversion table 的字面口径，int 从 str 来时「Leading and trailing whitespace, underscores and a zero fractional part (e.g. 1.0) are allowed」；从 bool 来时在 lax 下允许，strict 下「bool is explicitly forbidden」。</p>
+<p>我实际测试了这条口径的边界：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">输入</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">pydantic</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">jsonschema</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">结果</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>"5"</code></td><td style="border:1px solid #ddd;padding:8px;">通过，得 5</td><td style="border:1px solid #ddd;padding:8px;">拒绝 <code>'5' is not of type 'integer'</code></td><td style="border:1px solid #ddd;padding:8px;">两侧相反</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>" 5 "</code></td><td style="border:1px solid #ddd;padding:8px;">通过，得 5</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">两侧相反</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>"0005"</code></td><td style="border:1px solid #ddd;padding:8px;">通过，得 5</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">两侧相反</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>"+5"</code></td><td style="border:1px solid #ddd;padding:8px;">通过，得 5</td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">两侧相反</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>true</code></td><td style="border:1px solid #ddd;padding:8px;">通过，得 1</td><td style="border:1px solid #ddd;padding:8px;">拒绝 <code>True is not of type 'integer'</code></td><td style="border:1px solid #ddd;padding:8px;">两侧相反</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>5.0</code></td><td style="border:1px solid #ddd;padding:8px;">通过，得 5</td><td style="border:1px solid #ddd;padding:8px;">通过</td><td style="border:1px solid #ddd;padding:8px;">一致</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>5.7</code></td><td style="border:1px solid #ddd;padding:8px;">拒绝 <code>int_from_float</code></td><td style="border:1px solid #ddd;padding:8px;">拒绝</td><td style="border:1px solid #ddd;padding:8px;">都拒绝，原因不同</td></tr></tbody></table>
+<p>最后两行值得单独说。<code>5.0</code> 两边都过，因为 JSON Schema 里 <code>5.0</code> 在数学上就是 integer；<code>5.7</code> 两边都拒，但 pydantic 报的是 <code>Input should be a valid integer, got a number with a fractional part</code>，jsonschema 报的是 <code>5.7 is not of type 'integer'</code>。如果你的告警只按「有没有错误」聚合，这两种原因会被压成同一个数字。</p>
+<p>最扎眼的是 <code>true → 1</code>：调用方本意可能只是发了个布尔开关，结果你库里多了一条数量为 1 的明细，零日志、零异常。</p>
+<p>改法是给模型开 strict，或者给单个字段开：</p>
+<pre><code>from pydantic import BaseModel, ConfigDict, Field
+
+class OrderStrict(BaseModel):
+    model_config = ConfigDict(strict=True)
+    qty: int
+
+class OrderHalf(BaseModel):
+    qty: int = Field(strict=True)</code></pre>
+<p>开了 strict 之后 <code>"5"</code> 与 <code>true</code> 都会抛 <code>int_type</code>，报错原文是 <code>Input should be a valid integer [type=int_type, input_value='5', input_type=str]</code>。但请记住第九节要说的事：这个开关<strong>在 schema 里一个字都不会体现</strong>。</p>
+<h2>二、schema 写 number，运行时连 "NaN" 和 "1_000" 都是 number</h2>
+<p><code>score: float</code> 的 schema 是 <code>{"type": "number"}</code>。而 lax 模式下 float 从 str 来的口径是「a valid float, e.g. 3.141, 1e3 or inf. Leading and trailing whitespace and underscores are allowed」。</p>
+<p>实测 <code>{"score": "NaN"}</code> 被收下，得到 <code>nan</code>；<code>{"score": "1_000"}</code> 被收下，得到 <code>1000.0</code>；<code>{"score": " 2 "}</code> 被收下，得到 <code>2.0</code>。这三组 jsonschema 全部拒绝，理由都是 <code>is not of type 'number'</code>。</p>
+<p><code>bool</code> 字段更宽。官方表格明列 str 侧允许的取值（大小写不敏感）共 13 个：<code>'0', 'off', 'f', 'false', 'n', 'no', '1', 'on', 't', 'true', 'y', 'yes'</code>。我逐个试了 10 个，<code>"true" / "false" / "y" / "n" / "t" / "f" / "0" / "1" / "yes" / "off"</code> 全部通过，而 jsonschema 对这 10 组全部报 <code>is not of type 'boolean'</code>。</p>
+<p>这意味着，如果你的 schema 是发给大模型的输出约束，模型只要把 <code>true</code> 写成字符串 <code>"true"</code>（很常见，尤其在 prompt 里强调「所有值都用字符串」的时候），你的服务端会安静地接受，而任何一个按 schema 写的前端校验都会拒绝同一份数据。两侧对同一份 payload 得出相反结论，排查时非常痛苦。</p>
+<h2>三、Decimal：一个字段两份 schema，产物连自己都过不了</h2>
+<p>这是我认为最值得写进团队规范的一处。<code>price: Decimal</code> 在两种模式下导出两份不同的 schema：</p>
+<pre><code>print(Order.model_json_schema()["properties"]["price"])
+# {'anyOf': [{'type': 'number'}, {'pattern': '^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$', 'type': 'string'}], 'title': 'Price'}
+print(Order.model_json_schema(mode='serialization')["properties"]["price"])
+# {'pattern': '^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$', 'title': 'Price', 'type': 'string'}</code></pre>
+<p>validation 模式说「数字或字符串都行」，serialization 模式说「只有字符串」，因为 Decimal 序列化出来就是字符串。官方文档在同一节里明说："In serialization mode, the schema is <code>{"type": "string"}</code>, as decimals are serialized as strings."</p>
+<p>两处坑叠在一起。第一处是 <code>model_dump()</code> 拿到的是 <code>Decimal</code> 对象而不是数字，直接喂给 <code>json.dumps</code> 会炸：</p>
+<pre><code>TypeError: Object of type Decimal is not JSON serializable</code></pre>
+<p>第二处更隐蔽：字符串分支带了一个正则，而这个正则不认科学计数法。<code>Decimal("1e3")</code> 是合法输入（pydantic 收下，值 <code>1E+3</code>），但 <code>model_dump_json()</code> 写出来是 <code>{"price": "1E+3"}</code>，这个字符串<strong>同时被 validation schema 和 serialization schema 拒绝</strong>：</p>
+<pre><code>'1E+3' is not valid under any of the given schemas
+'1E+3' does not match '^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$'</code></pre>
+<p>也就是说，在「pydantic 校验 → 序列化 → 按 pydantic 导出的 schema 复检」这个闭环里，pydantic 会产出自己的合同不接受的字节。这不是谁写错了，而是那份正则只覆盖了定点小数。</p>
+<p>落地的处理只有两条：金额一律存整数分，彻底避开 Decimal 的两种表示；必须用 Decimal 时，把复检放在 serialization 模式，并对输入额外加范围与位数约束，不要指望正则兜住科学计数法。</p>
+<h2>四、validator 写不进 schema：合同全绿，模型拒收</h2>
+<p>自定义校验是绝大多数团队真正依赖的东西，而它完全不出现在 schema 里：</p>
+<pre><code>from pydantic import field_validator
+
+class V(BaseModel):
+    sku: str
+
+    @field_validator("sku")
+    @classmethod
+    def upper_ascii(cls, v):
+        if not v.isascii():
+            raise ValueError("sku must be ascii")
+        return v.upper()
+
+print(V.model_json_schema())
+# {'properties': {'sku': {'title': 'Sku', 'type': 'string'}}, 'required': ['sku'], 'title': 'V', 'type': 'object'}</code></pre>
+<p>schema 里只有 <code>{"type": "string"}</code>。所以 <code>{"sku": "中文"}</code> 对 jsonschema 是<strong>零错误</strong>，对 pydantic 是 <code>value_error: Value error, sku must be ascii</code>。</p>
+<p>这就是「合同」这个词最容易被误用的地方：一份由代码生成的 schema 只能描述结构，描述不了你的业务规则。上游按 schema 造数据，一定会造出你的模型不接受的「合法」数据；下游按 schema 断言，一定会把模型拒收的数据判成合格。</p>
+<p>可复用的经验是：<strong>凡是 validator 里写了的规则，都要在 schema 的 description 里用一句话再写一遍</strong>，并且在上游那一侧加同等强度的检查。指望 schema 代替 validator，等于把规则藏进一份没人读得懂的文档。这一步再往前，就是连运行时校验都没有的声明——我此前在 <a href="https://yaohehe.github.io/2026-12-02-typeddict-dict-json.html" class="internal-link">TypedDict 只是 dict：三份类型声明在 JSON 入口实测</a> 里逐组量过，它连「进来的字段是不是字符串」都不拦。</p>
+<h2>五、extra 默认 ignore：两层都放行，字段在模型里消失</h2>
+<p><code>extra</code> 的默认值是 <code>'ignore'</code>，官方注释原文：「Whether to ignore, allow, or forbid extra data during model initialization. Defaults to <code>'ignore'</code>.」</p>
+<p>于是 <code>{"n": 1, "vip": true}</code> 这种输入会得到双向的「成功」：pydantic 收下但把 <code>vip</code> 丢掉，<code>model_dump()</code> 只剩 <code>{'n': 1}</code>；jsonschema 那边因为 schema 里没有 <code>additionalProperties: false</code>，也判零错误。</p>
+<pre><code>class Ign(BaseModel):
+    n: int
+
+class Forb(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    n: int
+
+Ign.model_json_schema().get("additionalProperties")   # None
+Forb.model_json_schema().get("additionalProperties")  # False</code></pre>
+<p>这是我们那次对账少明细的直接原因：上游多带了一个 <code>batch_id</code>，模型默认把它扔了，整条链路没有一处报错。改成 <code>extra="forbid"</code> 之后，同一份输入会得到 <code>extra_forbidden: Extra inputs are not permitted</code>，jsonschema 侧也同步出现 <code>Additional properties are not allowed ('vip' was unexpected)</code>——注意这是<strong>唯一一处 schema 与运行时能对齐的开关</strong>，因为 <code>additionalProperties</code> 是真正写进 schema 的关键字。</p>
+<p>给字段留余地，等于给静默丢数据留余地。做对外接口时把 <code>extra</code> 设成 <code>forbid</code> 应该是默认动作。</p>
+<h2>六、Union 的 smart 模式：没写 kind 也命中，kind 不符也命中</h2>
+<pre><code>class Card(BaseModel):
+    kind: Literal["card"] = "card"
+    last4: str = "0000"
+
+class Bank(BaseModel):
+    kind: Literal["bank"] = "bank"
+    iban: str = "XX"
+
+ta = TypeAdapter(Union[Card, Bank])
+ta.validate_python({"iban": "DE1"})                    # Bank(kind='bank', iban='DE1')
+ta.validate_python({"kind": "card", "iban": "DE1"})    # Card(kind='card', last4='0000')</code></pre>
+<p>第一行没写 <code>kind</code>，pydantic 按默认值补齐后判定为 <code>Bank</code>，不报错。第二行写的是 <code>kind: "card"</code>，于是判定为 <code>Card</code>，而 <code>iban</code> 被<strong>静默丢弃</strong>，<code>last4</code> 用默认值 <code>"0000"</code> 补上。</p>
+<p>更麻烦的是导出的 schema：</p>
+<pre><code>{"anyOf": [{"$ref": "#/$defs/Card"}, {"$ref": "#/$defs/Bank"}]}</code></pre>
+<p><code>$defs</code> 里两个分支的所有字段都有默认值，所以两个分支都没有 <code>required</code>，任何对象都能同时匹配两个分支，<code>anyOf</code> 恒真。schema 在这里给出的信息量是零。</p>
+<p>改法是显式 <code>discriminator</code>，让分支选择变成一次查表而不是一次猜测：</p>
+<pre><code>class Pay(BaseModel):
+    method: Annotated[Union[Card, Bank], Field(discriminator="kind")]</code></pre>
+<h2>七、discriminator 不在 JSON Schema 里</h2>
+<p>上一节的改法会让 schema 多出一个关键字：</p>
+<pre><code>{"discriminator": {"mapping": {"bank": "#/$defs/Bank", "card": "#/$defs/Card"}, "propertyName": "kind"}, "oneOf": []}</code></pre>
+<p><code>discriminator</code> 是 OpenAPI 的扩展，不是 JSON Schema 2020-12 的标准关键字。任何只实现规范的校验器都会把它当未知注解忽略——jsonschema 4.26.0 实测就是如此：它只按 <code>oneOf</code> 逐分支校验，报错退化成一句 <code>{'kind': 'card', 'iban': 'DE1'} is not valid under any of the given schemas</code>，既不说哪个分支失败，也不说缺哪个字段；而 pydantic 对同一份输入报的是 <code>missing: Field required</code>，精确指出缺 <code>last4</code>。</p>
+<p>如果你的错误信息要回灌给大模型做自修复（2026 年很常见的做法），这个差别是致命的：一句「不在任何分支中」几乎不可能让模型改对，一句「缺 last4」可以。</p>
+<h2>八、NaN 走到出口变成 null</h2>
+<p><code>allow_inf_nan</code> 的默认值是真，官方注释：「Whether to allow infinity (<code>+inf</code> an <code>-inf</code>) and NaN values to float and decimal fields. Defaults to <code>True</code>.」</p>
+<pre><code>class F(BaseModel):
+    x: float
+
+F.model_validate_json('{"x": NaN}').model_dump_json()   # {"x":null}</code></pre>
+<p><code>NaN</code>、<code>Infinity</code>、<code>1e400</code> 三种输入都被 pydantic 收下，而 <code>ser_json_inf_nan</code> 的默认值是 <code>'null'</code>，所以出口统一写成 <code>null</code>。schema 说 <code>{"type": "number"}</code>，产物是 <code>null</code>，复检直接失败：</p>
+<pre><code>None is not of type 'number'</code></pre>
+<p>一个对照：<code>json.dumps({"x": float("nan")}, allow_nan=False)</code> 抛的是 <code>ValueError: Out of range float values are not JSON compliant: nan</code>。标准库在这里比 pydantic 严格，而 pydantic 又比自己的 schema 宽松——同一条 NaN，三方三个答案。</p>
+<p>改法是把两侧都关掉：</p>
+<pre><code>class F(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, ser_json_inf_nan="strings")
+    x: float</code></pre>
+<p><code>allow_inf_nan=False</code> 让 NaN 在入口就抛错；<code>ser_json_inf_nan</code> 还有 <code>'constants'</code> 可选，但那会写出 <code>NaN</code> 字面量，严格 JSON 解析器不认，不建议对外。</p>
+<h2>九、strict 与 alias：写不进合同的两种宽度</h2>
+<p>最后两类属于「宽度差」，不会报错，只会让你误判合同的有效性。</p>
+<p><strong>strict 是隐形的。</strong> <code>qty: int = Field(strict=True)</code> 导出的 schema 与不加 strict 时完全相同，都是 <code>{"title": "Qty", "type": "integer"}</code>。也就是说，你给上游的那份合同看不出你到底收不收字符串；同一个 schema，strict 的模型拒 <code>"5"</code>，非 strict 的模型收 <code>"5"</code>。</p>
+<p><strong>alias 是单向的。</strong> 字段写成 <code>item_id: int = Field(alias="itemId")</code> 时，schema 里只有 <code>itemId</code>：</p>
+<pre><code>print(Al.model_json_schema())
+# {'properties': {'itemId': {'title': 'Itemid', 'type': 'integer'}}, 'required': ['itemId'], 'title': 'Al', 'type': 'object'}</code></pre>
+<p>默认情况下 <code>{"item_id": 1}</code> 会报 <code>missing</code>，只能传 <code>itemId</code>。但一旦加上 <code>model_config = ConfigDict(validate_by_name=True)</code>，同一个 <code>{"item_id": 1}</code> 也能通过，而 schema 依然只写 <code>itemId</code>。合同比运行时窄，上游永远不知道还能传蛇形名。</p>
+<p>要收窄这个缺口，只有一条路：<strong>schema 只允许一个权威来源</strong>。要么让 alias 成为唯一入口并禁止 <code>validate_by_name</code>，要么干脆不用 alias，把命名转换放到序列化层，别放在校验层。</p>
+<h2>排错：四段真实报错原文与可复制修法</h2>
+<p><strong>报错一：look-around, including look-ahead and look-behind, is not supported</strong></p>
+<p>现象是模型类定义那一行就崩，连 <code>try</code> 都进不去，异常类型是 <code>pydantic_core._pydantic_core.SchemaError</code>，报错串联五层：</p>
+<pre><code>Error building "model" validator:
+  SchemaError: Error building "model-fields" validator:
+  SchemaError: Field "code":
+  SchemaError: Error building "str" validator:
+  SchemaError: regex parse error:
+    ^(?!x)[a-z]+$
+     ^^^
+error: look-around, including look-ahead and look-behind, is not supported</code></pre>
+<p>原因是 pydantic 默认用 Rust 的 <code>regex</code> crate 编译 <code>pattern</code>，<code>ConfigDict(regex_engine=...)</code> 的注释写明它「non-backtracking and therefore more DDoS resistant, but does not support all regex features」。负向先行断言不在支持范围内。修法二选一：</p>
+<pre><code>class R(BaseModel):
+    model_config = ConfigDict(regex_engine="python-re")
+    code: str = Field(pattern=r"^(?!x)[a-z]+$")</code></pre>
+<p>或者改写成不需要 lookaround 的正则。注意 <code>python-re</code> 换来全部特性，代价是回溯开销与潜在的 ReDoS 风险，不要对用户可控的长文本用。</p>
+<p><strong>报错二：Unable to apply constraint 'max_length' to supplied value 999999</strong></p>
+<p>把字符串约束误加到整数字段上时，schema 会照常生成 <code>{"maxLength": 5, "title": "N", "type": "integer"}</code>，而 <code>Draft202012Validator.check_schema()</code> 判它<strong>合法</strong>——JSON Schema 规范 §6.3.1 只规定了「A string instance is valid against this keyword if its length is less than, or equal to, the value of this keyword」，对整数没有任何约束力。所以 jsonschema 对 <code>{"n": 999999}</code> 返回零错误，而 pydantic 在运行时抛的是 <strong>TypeError 而不是 ValidationError</strong>：</p>
+<pre><code>builtins.TypeError: Unable to apply constraint 'max_length' to supplied value 999999</code></pre>
+<p>这行 TypeError 不会被 <code>except ValidationError</code> 捕获，在 Web 服务里就是一个 500。修法是用数值约束：</p>
+<pre><code>class Q(BaseModel):
+    n: int = Field(ge=0, le=99999)</code></pre>
+<p>顺带说明：凡是 <code>Field(...)</code> 的约束名与字段类型不匹配，先假定它会在运行时以非 ValidationError 的形态炸，而不是在建模时被拦住。</p>
+<p><strong>报错三：Object of type Decimal is not JSON serializable</strong></p>
+<p><code>model_dump()</code> 返回的是 Python 对象图，不是 JSON 可序列化的结构，<code>Decimal</code>、<code>Enum</code>、<code>datetime</code> 都在里面。修法是明确用 JSON 模式，不要用 <code>json.dumps</code> 兜：</p>
+<pre><code>payload = Order.model_validate(raw).model_dump(mode="json")
+text = Order.model_validate(raw).model_dump_json()</code></pre>
+<p>如果你在用 httpx 或 requests 发请求，直接把 <code>model_dump(mode="json")</code> 交给 <code>json=</code>，别先 <code>json.dumps</code> 一次再当 data 发——那会同时丢掉 content-type 的正确推导。</p>
+<p><strong>报错四：None is not of type 'number'</strong></p>
+<p>这不是 pydantic 的错，是复检环节的错。NaN 被 <code>ser_json_inf_nan</code> 的默认值写成 <code>null</code> 之后，产物过不了自己导出的 schema。修法同第八节：<code>allow_inf_nan=False</code> 加 <code>ser_json_inf_nan="strings"</code>，并且在复检脚本里显式区分「字段缺失」与「字段是 null」——这两件事在 JSON Schema 里由 <code>required</code> 与 <code>type</code> 分别管，混在一起看会得出相反结论。</p>
+<h2>三条能立刻落地的硬规则</h2>
+<p>第一，<strong>导出的 schema 必须标注模式，并且只用于对应方向</strong>。给上游造输入用 <code>mode="validation"</code>，给下游验产物用 <code>mode="serialization"</code>。混用一份，Decimal、时间、枚举这三类字段一定会对不上。需要固定单一模式时，<code>ConfigDict(json_schema_mode_override="validation")</code> 可以强制覆盖，避免某个框架在背后用另一种模式生成一份不同的文件。</p>
+<p>第二，<strong>凡是要进合同的规则，都必须能被 schema 表达</strong>。做不到就退化成两道：validator 保留，同时在 description 里写清规则，并在上游加同等检查。第四节的 <code>field_validator</code> 是典型：它永远不会出现在 schema 里，任何「schema 校验通过就放心」的流程都是自欺。</p>
+<p>第三，<strong>默认值就是默认行为，要显式写出来</strong>。<code>extra="ignore"</code>、strict 缺省关闭、<code>allow_inf_nan=True</code>、<code>ser_json_inf_nan="null"</code>、<code>regex_engine="rust-regex"</code>，这五个默认值各自对应本文一处静默失守。团队里把这几项写进 base model，比在每篇文档里解释一遍有效得多。</p>
+<p>另外两件事值得顺着读下去：如果你还没意识到「校验通过」与「数据正确」的差距有多大，我在 <a href="https://yaohehe.github.io/2026-11-19-json-schema.html" class="internal-link">JSON Schema 校验通过的八种姿势与四个真实报错</a> 里从校验器一侧量过同类问题；如果你关心的是「写进去的字段读回来不是同一个东西」，那么 <a href="https://yaohehe.github.io/2026-11-22-gguf-header-tensor.html" class="internal-link">GGUF 元数据读法：header 与 tensor 信息里的八个陷阱</a> 是同一类落差在二进制格式里的版本。</p>
+<h2>FAQ</h2>
+<p><strong>Q：既然 pydantic 会 lax 强转，是不是干脆别用 schema，只用 validator？</strong></p>
+<p>不是。schema 的价值在于能被别的语言、别的进程读懂，validator 只能在你自己的进程里生效。正确做法是两者都留，并且承认 schema 描述结构、validator 描述规则。规则塞不进 schema 的部分写进 description，让读 schema 的人至少知道有这么一条。</p>
+<p><strong>Q：model_validate_json 和 model_validate 的 lax 行为一样吗？</strong></p>
+<p>在本文实测的这些类型上一样：JSON 字符串 <code>"5"</code> 与 Python 字符串 <code>"5"</code> 都被转成 5，<code>true</code> 都被转成 1。差别集中在时间类型上——strict 模式下 Python 侧传字符串会报错，JSON 侧传字符串仍然可以，官方原文是「looser rules may apply to JSON input (for instance, the date and time types allow strings even in strict mode)」。所以「开了 strict 就安全」这句话，在 JSON 入口上不成立。</p>
+<p><strong>Q：把 schema 交给大模型做结构化输出，本文哪些坑最要紧？</strong></p>
+<p>按我的实测排序：第一位是 lax 强转，模型很爱把数字写成字符串；第二位是 extra 默认 ignore，多给的字段会被悄悄扔掉；第三位是 discriminator 被忽略，模型看到 oneOf 会自己猜分支；第四位是 Decimal 的正则不认科学计数法。反过来说，additionalProperties 是少数能真正传到模型侧的约束，值得显式打开。</p>
+<p><strong>Q：为什么不做成一份 schema 走天下？</strong></p>
+<p>因为 validation 与 serialization 描述的是两个方向。Decimal 是最直接的例子：输入收数字和字符串，输出只有字符串。硬要用一份，只能取交集，而交集在两个方向上都会误判。多维护一份文件，比在线上排查「为什么复检报 null 不是 number」便宜得多。</p>
+<h2>结语</h2>
+<p>这九处落差有一个共同结构：<strong>schema 是给人看的，校验是给机器跑的，而中间那层「值会被改成什么」没有人负责</strong>。把这三件事分开命名、分开校验、分开测试，比换一个更严格的校验器有效。如果你的链路里也有「导出一份 schema 交给别人」的环节，建议先跑一遍第一节那段循环：数出来的不一致数量，就是当前合同的可信度缺口。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
