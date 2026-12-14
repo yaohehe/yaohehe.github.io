@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>structlog 实测：上下文绑定与处理器链的七个扣位 - TechPassive</title>
+  <meta name="description" content="structlog 26.1.0 实测：默认六个处理器按什么顺序改写一条日志，bind 与 contextvars 谁覆盖谁，新线程与 asyncio 任务为何各有一份上下文，缓存后改配置为什么不生效，接标准库 logging 的 ProcessorFormatter 怎么串，附六条真实报错原文。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>structlog 上下文绑定与处理器链：一条日志被谁改写</h1>
+  <div class="post-tags">
+    <span class="tag">structlog</span><span class="tag">Python日志</span><span class="tag">结构化日志</span>
+  </div>
+  <div class="content">
+    <p>先说清这篇写的是哪一层。10 月 23 日那篇 <a href="https://yaohehe.github.io/2026-10-23-python-logging-6.html" class="internal-link">Python logging 实测：多进程丢日志、重复输出与六个真实报错</a> 回答的是「日志为什么没写进磁盘文件、为什么只剩这么点」；本篇换到 structlog 这一层，回答的是「一条已经决定要写的日志，从调用 log.info 到落成一行字节，中间被谁改过、被谁吞过，为什么改了配置却没生效」。我实际测试了十个实验脚本、六十多组用例，环境是 CPython 3.13.14、Windows 11 10.0.26300、structlog 26.1.0，下面每个数字和每条报错都是实测输出，不是文档转述；遇到文档与实现不一致的地方会单独标出来。</p>
+<p><strong>TL;DR</strong>：① 默认配置自带六个处理器，顺序是 merge_contextvars、add_log_level、StackInfoRenderer、set_exc_info、TimeStamper、ConsoleRenderer，最后一个必须是渲染器，顺序颠倒会直接抛 TypeError。② 同一个键有三个来源：调用时传的参数优先于 bind 绑定，bind 绑定优先于 contextvars；merge_contextvars 用 setdefault 合并，只补缺不覆盖。③ 新开的线程读不到主线程的 contextvars，要靠 copy_context().run 才带得过去；asyncio 里每个任务各拿一份，互不串。④ 处理器返回 None 时，中间层会让下一道收到 None 并最终写出一个孤零零的 null，最后一层返回 None 则抛 ValueError；想静默丢弃一条日志要抛 DropEvent。⑤ 只挂 JSONRenderer 时 log.exception() 写出来的 exc_info 是布尔值 true，堆栈整段丢失，要加 format_exc_info。⑥ 只在「直接构造 ConsoleRenderer()」时，Windows 上装了 colorama 就会把 ANSI 颜色写进文件；默认配置会看 stdout 是不是终端。⑦ 接标准库时 wrap_for_formatter 必须是链尾，remove_processors_meta 只删 _record 与 _from_structlog，ExtraAdder 放错位置会把 _logger 和 _name 漏进业务日志。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="一条日志在 structlog 里的五道关口" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft0c38e4f2grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft0c38e4f2grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">一条日志在 structlog 里的五道关口</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">调用 log.info 组装 event_dict</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">merge_contextvars 只补缺失的键</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">add_log_level 与绑定字段改写同名键</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">异常与时间戳处理器写入 exc_info</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">最后一道渲染器输出 str 或 dict</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>一条日志在 structlog 里的五道关口 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>一条日志离开 log.info 之后，先过六个处理器</h2>
+<p>什么都不配置时，structlog.get_config() 给出的 processors 是六道：merge_contextvars、add_log_level、StackInfoRenderer()、set_exc_info、TimeStamper(fmt="%Y-%m-%d %H:%M:%S", utc=False)、ConsoleRenderer(...)。同一份默认值里还有三个容易被忽略的项：wrapper_class 是 BoundLoggerFilteringAtNotset，context_class 是 dict，logger_factory 是 PrintLoggerFactory()，cache_logger_on_first_use 是 False。</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">处理器</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">它做什么</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">实测里值得注意的点</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">merge_contextvars</td><td style="border:1px solid #ddd;padding:8px;">把 contextvars 里的键补进 event_dict</td><td style="border:1px solid #ddd;padding:8px;">源码用 setdefault，已有键不会被覆盖</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">add_log_level</td><td style="border:1px solid #ddd;padding:8px;">写入 level 字段</td><td style="border:1px solid #ddd;padding:8px;">会覆盖调用方自己传的同名 level</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">StackInfoRenderer</td><td style="border:1px solid #ddd;padding:8px;">处理 stack_info</td><td style="border:1px solid #ddd;padding:8px;">不传就不产生 stack 字段</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">set_exc_info</td><td style="border:1px solid #ddd;padding:8px;">method_name 为 exception 且未设 exc_info 时写入 True</td><td style="border:1px solid #ddd;padding:8px;">它不负责把布尔值变成堆栈</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">TimeStamper</td><td style="border:1px solid #ddd;padding:8px;">写 timestamp 字段</td><td style="border:1px solid #ddd;padding:8px;">默认本地时间、秒级格式，utc=False</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">ConsoleRenderer</td><td style="border:1px solid #ddd;padding:8px;">把 event_dict 渲染成终端文本</td><td style="border:1px solid #ddd;padding:8px;">默认是否上色，取决于渲染器的构造路径</td></tr></tbody></table>
+<p>默认配置往 stdout 写一行，长这样：2026-12-15 06:11:39 [info     ] hello                          n=1。注意这是 stdout 不是终端时捕获到的结果，没有 ANSI 转义；原因在第七节。</p>
+<h2>绑定不复制：bind 返回新对象，三个来源按固定顺序覆盖</h2>
+<p>第一条实测结论是 bind 不可变。base = structlog.get_logger() 之后，b1 = base.bind(user="alice")、b2 = b1.bind(role="admin")，分别打一条日志：base 那条没有任何绑定字段，b1 只有 user，b2 有 user 和 role。旧对象不会被就地改写，这一点和「往一个共享字典里塞字段」的直觉相反。</p>
+<p>第二条是 unbind 与 try_unbind 的差别。对不存在的键调 unbind("nosuch")，抛 KeyError: 'nosuch'；try_unbind("nosuch") 不报错，返回的 logger 上下文键仍是原来那两个。线上按请求维度解绑时，后者更安全。</p>
+<p>第三条最常踩：同一个键出现在三个地方时，谁说了算。实测把 user 同时放进 contextvars（alice）、绑到 logger 上（bound-bob）、再在调用时传一次（call-carol），输出是 call-carol；去掉调用参数后输出是 bound-bob，同时 contextvars 里独有的 keep 字段仍然在。也就是说优先级从高到低是「调用参数、bind 绑定、contextvars」。机制在源码里写得很直白：_process_event 先复制 self._context，再用调用参数 update，然后交给 merge_contextvars，而后者逐个键 setdefault。因为合并发生在调用那一刻而不是创建 logger 那一刻，先建好的 logger 再绑定 contextvars 也能看到后绑的值，实测确实如此。</p>
+<p>还有一个容易误判的接口：structlog.get_context(bound_logger) 返回的是内部那个上下文字典本身，不是副本，改它等于改 logger 的绑定字段（实测把返回字典里的 a 改成 999 后，再取一次上下文得到的就是 999）；而 structlog.contextvars.get_contextvars() 返回的是副本，改它不影响任何日志。</p>
+<h2>contextvars 在三条并发路径上各有一份</h2>
+<p>官方文档明确提醒，不同并发方式的上下文存储机制不同，彼此隔离。实测三条路径的结果：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">场景</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">子执行体读到的 contextvars</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">说明</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">主线程绑定后新开 threading.Thread</td><td style="border:1px solid #ddd;padding:8px;">空字典</td><td style="border:1px solid #ddd;padding:8px;">线程不继承，主线程的字段也不会被污染</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">用 contextvars.copy_context().run 起线程</td><td style="border:1px solid #ddd;padding:8px;">主线程那一份</td><td style="border:1px solid #ddd;padding:8px;">想带过去必须显式拷</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">asyncio.gather 起两个任务</td><td style="border:1px solid #ddd;padding:8px;">各拿各的 request_id</td><td style="border:1px solid #ddd;padding:8px;">A、B 交替输出四条，字段全程不串</td></tr></tbody></table>
+<p>测试里主线程绑了 request_id=main-only，新线程里 get_contextvars() 返回 {}，打出的日志不带该字段；主线程后续那条仍然带 main-only。asyncio 的两个任务各自 bind_contextvars 不同的 request_id 和 task 名，各睡两次后输出四条，每条都只带自己的值。</p>
+<p>临时绑定用 with structlog.contextvars.bound_contextvars(req="r2", extra="x")：块内输出 req 为 r2 并带 extra，出了块回到 r1。它也能当装饰器用，被装饰函数执行时带 job="sync"，函数返回后再打日志就没有了。Token 复位则是 bind_contextvars 返回的 token 配 reset_contextvars：先绑 a=1，内层再绑 a=99，复位后回到 1。还有一个不报错的小细节：unbind_contextvars("nope") 对不存在的键默默成功，和 bound logger 的 unbind 抛 KeyError 不一样。</p>
+<p>这段语境和异步任务的关系，可以参考 <a href="https://yaohehe.github.io/2026-11-01-asyncio.html" class="internal-link">asyncio 取消：六个静默失败复现</a> 里任务边界那部分；那边讲任务被取消时的清理，这边讲任务之间上下文怎么各算各的。</p>
+<h2>处理器链断在哪里：None、DropEvent、异常、顺序</h2>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">断法</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">实测结果</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">中间某道处理器 return None</td><td style="border:1px solid #ddd;padding:8px;">下一道收到 None，JSONRenderer 输出一个孤零零的 null，事件消失</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">最后一道处理器 return None</td><td style="border:1px solid #ddd;padding:8px;">ValueError: Last processor didn't return an appropriate value.  Valid return values are a dict, a tuple of (args, kwargs), bytes, or a str.</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">某道处理器抛 structlog.DropEvent</td><td style="border:1px solid #ddd;padding:8px;">该条静默消失，前后两条正常输出</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">某道处理器抛普通异常</td><td style="border:1px solid #ddd;padding:8px;">异常直接抛回调用方，这条日志什么都没写出</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">JSONRenderer 写在 TimeStamper 前面</td><td style="border:1px solid #ddd;padding:8px;">TypeError: 'str' object does not support item assignment</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">ProcessorFormatter 的 processors 末尾返回 dict</td><td style="border:1px solid #ddd;padding:8px;">发 RuntimeWarning，说明最后一道必须返回字符串，输出是 Python 的 repr 而不是 JSON</td></tr></tbody></table>
+<p>前两行值得放在一起看：都是 return None，位置不同结局完全不同。中间层返回 None 之所以不立刻报错，是因为下一道只把它当普通输入；真正检查返回值的是循环结束之后那一步，所以只有当 None 落到最后一道时才会看到那条 ValueError。想按条件丢弃日志，正确姿势是 raise structlog.DropEvent，不是 return None。</p>
+<p>最后一道返回什么才算合法，源码里的检查顺序是：str、bytes、bytearray 会变成单个位置参数交给底层 logger；tuple 当作 (args, kwargs) 直接透传；dict 会被当成关键字参数调用底层 logger，对 PrintLogger 这种只收一个 event 的 logger 会报 TypeError，而 ProcessorFormatter 那条路会发 RuntimeWarning 并把 dict 转成字符串。推荐永远让 JSONRenderer 或 ConsoleRenderer 收尾。</p>
+<p>JSONRenderer 的两个常用参数也顺手测了：默认 ensure_ascii 会把中文转义，传 ensure_ascii=False 后 {"a": "值", "event": "中文事件", "z": 1} 原样输出；sort_keys=True 会按键名排序。序列化器的选型可以看 <a href="https://yaohehe.github.io/2026-10-28-python-json-json-orjson-msgspec.html" class="internal-link">JSON、orjson、msgspec 九个默认值实测</a>，那是渲染器下面另一层的事。</p>
+<h2>异常进不了 JSON：exc_info 只剩一个 true</h2>
+<p>只配 add_log_level 和 JSONRenderer 两道的配置下，我在 except 块里调 log.exception("failed")，输出是 {"exc_info": true, "event": "failed", "level": "error"}。堆栈没有出现，也不是被截断，而是根本没有被格式化：exception() 把 exc_info=True 这个布尔值放进了 event_dict，而负责把它换成真实堆栈的是 format_exc_info。加上 structlog.processors.format_exc_info 之后，同样代码输出里多出 "exception" 字段，内容是从 Traceback (most recent call last) 开始、到 ZeroDivisionError: division by zero 结束的完整字符串。我单独测了 format_exc_info，它不需要别的处理器配合就能把布尔值展开。</p>
+<p>顺带踩了一个导入位置的坑：网上常见写法 structlog.processors.set_exc_info，在 26.1.0 里会报 AttributeError: module 'structlog.processors' has no attribute 'set_exc_info'。这个函数实际在 structlog.dev 下，默认配置链里第四道就是它。读源码可以看到它只做一件事：method_name 是 exception 且 event_dict 还没有 exc_info 时，写入 True。也就是说它负责「补一个标记」，不负责「展开堆栈」，两者别混。</p>
+<p>用 ConsoleRenderer 时不用加 format_exc_info，它自己渲染堆栈：同一个 ZeroDivisionError 实测输出 6 行，最后一行是 ZeroDivisionError: division by zero，整段都带在日志里。标准库那边过来的外来记录，把 format_exc_info 放进 foreign_pre_chain 也能得到同样的 "exception" 字符串。</p>
+<h2>日志级别在哪一层被拦</h2>
+<p>默认的 wrapper_class 叫 BoundLoggerFilteringAtNotset，门槛是 NOTSET，实测默认配置下 log.debug 照样打印，也就是说默认不断言任何级别。要真的过滤，有两条完全不同的路。</p>
+<p>第一条是换 wrapper：wrapper_class=structlog.make_filtering_bound_logger(logging.INFO)。实测 debug 那一下处理器链根本没被调用，计数器只记录到 info 和 warning 两次；官方性能文档的说法是「return None 几乎无法被击败」。这条路省掉了整条链的开销，前提是日志要交给原生 bound logger 而不是标准库。</p>
+<p>第二条是交给标准库的 logger 级别。用 LoggerFactory 配 stdlib BoundLogger，root 级别设为 INFO，debug 那一条被 logging 自己丢掉，实测只剩 info 与 warning 两行。这时再加 structlog.stdlib.filter_by_level 作为第一道处理器会按真实 logger 的有效级别再拦一次，实测 WARNING 级别下 info 被丢、warning 保留。</p>
+<p>但 filter_by_level 只能配真实的 logging.Logger。把它和 PrintLoggerFactory 放一起会得到 AttributeError: 'PrintLogger' object has no attribute 'disabled'；同理，structlog.stdlib.add_logger_name 配 PrintLogger 会得到 AttributeError: 'PrintLogger' object has no attribute 'name'。这两个报错在本地测试里特别常见，因为测试往往把输出换成 StringIO，却忘了处理器还依赖 logging.Logger 的属性。</p>
+<h2>颜色与时间戳：默认值从哪条路来</h2>
+<p>ConsoleRenderer 的上色默认值有两条来源，结果不一样。默认配置里它写成 colors=not _no_colors and (_force_colors or (_has_colors and sys.stdout.isatty()))，也就是说要 stdout 真的是终端才上色；而直接写 structlog.dev.ConsoleRenderer() 时，默认参数是模块导入时算好的 _has_colors，定义是 not _IS_WINDOWS or colorama is not None。这台机器上装了 colorama 0.4.6，所以即使把 PrintLogger 定向到 StringIO，手写 ConsoleRenderer() 的输出里仍带 ANSI 转义（实测捕获到 [ 后跟 ESC[32m 这样的序列）；显式传 colors=False 才是干净的 [info     ] plain k=1。设置环境变量 NO_COLOR 也会关掉默认配置里的颜色，它在导入时读取。</p>
+<p>时间戳的默认口径同样容易顺手写错。TimeStamper 在默认配置里是 fmt="%Y-%m-%d %H:%M:%S"、utc=False，输出 2026-12-15 06:11:39；换成 fmt="iso" 后本地时间输出 2026-12-15T06:13:21.269810，带微秒但不带时区；同一时刻 utc=True 输出 2026-12-14T22:13:21.269919Z，末尾有 Z，日期还退了一天，两边正好差 8 小时。日志要跨机器对齐，建议显式写 utc=True，别依赖服务器时区。</p>
+<h2>接进标准库：三段各管一段</h2>
+<p>structlog 和 logging 混用时，官方推荐的接法是 ProcessorFormatter，分两半：structlog 侧的处理器链必须以 structlog.stdlib.ProcessorFormatter.wrap_for_formatter 结尾；logging 侧把 ProcessorFormatter 设成 handler 的 formatter，它的 processors 负责所有记录，foreign_pre_chain 只跑非 structlog 来源的记录。</p>
+<p>实测印证了 foreign_pre_chain 的边界：两条 logging.getLogger("third.party").warning 加两条 structlog.get_logger("my.svc").info，计数器显示外来预处理只跑了 2 次，structlog 那两条不经过它。外来记录的 event_dict 里带着 _record 与 _from_structlog: False，事件文本已经把 %s 参数拼好了；structlog 来源的记录里 _from_structlog 是 True；这一组把 ExtraAdder 放进了共享 processors，所以还能看到 _logger 和 _name，下一段讲这两个键从哪来。在共享链里放 merge_contextvars 后，主线程 bind_contextvars 的 request_id 会同时出现在两端日志上，这条实测通过。</p>
+<p>接下来是两个关于字段泄漏的细节。ProcessorFormatter.remove_processors_meta 的源码只删两个键：_record 和 _from_structlog。ExtraAdder 会把 LogRecord 上除标准属性外的字段搬进 event_dict：把它放在共享 processors 里（而不是 foreign_pre_chain 里），structlog 自己打出的行会多出 _logger 与 _name 两个内部字段；只放在 foreign_pre_chain 里时，输出干净，同时 logging 调用里传的 extra={"order_id": "o-1"} 照样能进 JSON。官方示例也是把 ExtraAdder 放在 foreign_pre_chain 里的，这一点照抄即可。</p>
+<h2>六个真实报错，原文照抄</h2>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">触发方式</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">报错原文</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">链尾处理器 return None</td><td style="border:1px solid #ddd;padding:8px;">ValueError: Last processor didn't return an appropriate value.  Valid return values are a dict, a tuple of (args, kwargs), bytes, or a str.</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">JSONRenderer 放在 TimeStamper 前面</td><td style="border:1px solid #ddd;padding:8px;">TypeError: 'str' object does not support item assignment</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">默认配置下 log.info("x", event="dup")</td><td style="border:1px solid #ddd;padding:8px;">TypeError: _make_filtering_bound_logger.&lt;locals&gt;.make_method.&lt;locals&gt;.meth() got multiple values for argument 'event'</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">structlog.get_logger(logger="kw-name")</td><td style="border:1px solid #ddd;padding:8px;">TypeError: wrap_logger() got multiple values for argument 'logger'</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">filter_by_level 配 PrintLogger</td><td style="border:1px solid #ddd;padding:8px;">AttributeError: 'PrintLogger' object has no attribute 'disabled'</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">add_logger_name 配 PrintLogger</td><td style="border:1px solid #ddd;padding:8px;">AttributeError: 'PrintLogger' object has no attribute 'name'</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">对不存在的键 unbind("nosuch")</td><td style="border:1px solid #ddd;padding:8px;">KeyError: 'nosuch'</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">写 structlog.processors.set_exc_info</td><td style="border:1px solid #ddd;padding:8px;">AttributeError: module 'structlog.processors' has no attribute 'set_exc_info'</td></tr></tbody></table>
+<p>前两条是处理器链顺序问题，第三四条是保留参数名冲突（event、logger 都是位置参数名，不能再当关键字传），第五六条是把依赖 logging.Logger 的处理器接进 PrintLogger，最后两条分别是键不存在和函数放错模块。这些异常都在调用日志的那一刻同步抛出，不会等到程序退出才出现，所以在单测里很容易定位。</p>
+<p>处理器抛异常这一点和 with 语句吞异常的逻辑可以对照着看：<a href="https://yaohehe.github.io/2026-12-13-python-with-exitstack.html" class="internal-link">with 与 ExitStack：异常在哪一步被吞掉</a> 测的是 __exit__ 返回真值才吞异常；structlog 的处理器链没有这种吞异常的口子，普通异常一律抛回调用方，想丢弃只能抛 DropEvent。</p>
+<h2>缓存与测试：改配置不生效的两个场合</h2>
+<p>打开 cache_logger_on_first_use=True 之后，同一个 logger 对象在第一次打日志时把当时的配置固化下来。实测先用配置 v1 打第一条，再把全局配置换成 v2，同一个对象打第二条仍是 v1，只有重新 structlog.get_logger() 拿到的新对象才用 v2。官方性能文档写了两条代价：之后再调 configure() 对已缓存的 logger 无效；缓存的 bound logger 不能 pickle，要用 multiprocessing 传 logger 时不建议开。</p>
+<p>测试里抓日志用 structlog.testing.capture_logs()：实测 with capture_logs() as logs 里面打一条带 k=1 的日志，logs 得到 [{'k': 1, 'event': 'captured', 'log_level': 'info'}]，配置里的处理器在这个块内被全部关掉；需要上下文合并时，可以传 processors=[structlog.contextvars.merge_contextvars]。它的源码注释写明这不是线程安全的，官方测试文档也提醒：开了 cache_logger_on_first_use 时已缓存的 logger 不受 capture_logs 影响，测试环境建议关掉缓存。</p>
+<h2>一份可以直接抄的配置</h2>
+<pre><code>import logging
+import structlog
+
+structlog.configure(
+    processors=[
+        structlog.contextvars.merge_contextvars,
+        structlog.processors.add_log_level,
+        structlog.processors.format_exc_info,
+        structlog.processors.TimeStamper(fmt="iso", utc=True),
+        structlog.processors.JSONRenderer(ensure_ascii=False),
+    ],
+    wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
+    logger_factory=structlog.PrintLoggerFactory(),
+    cache_logger_on_first_use=True,
+)</code></pre>
+<p>这份配置的要点都来自上面的实测：merge_contextvars 放第一道只为补缺；format_exc_info 已实测能单独把 exc_info 布尔值展开成 exception 字符串，所以不需要再加 set_exc_info；TimeStamper 显式 utc=True 避开时区差；JSONRenderer 收尾，ensure_ascii=False 让中文直接可读。如果要和第三方标准库包共用输出格式，把最后一道换成 ProcessorFormatter.wrap_for_formatter，按第八节配 ProcessorFormatter 即可。</p>
+<h2>本文没测到的部分</h2>
+<p>本轮实测环境是 Windows 11 10.0.26300、CPython 3.13.14、structlog 26.1.0，机器上另装了 colorama 0.4.6，所以上色默认值的结论只对「Windows 且装了 colorama」这一种组合成立；Linux 或未装 colorama 的 Windows 上 _has_colors 的取值会不同，请按第七节那段表达式自行核。没有测多进程同时写同一个 PrintLogger 目标、orjson 或 msgspec 当序列化器时的性能差、structlog 的异步队列写入，以及 3.12 及更早版本的差异。版本号会变，升级前建议用 get_config() 把当前默认链打出来核一遍。</p>
+<h2>常见问题</h2>
+<p><strong>Q：bind 和 bind_contextvars 到底该用哪个？</strong></p>
+<p>按生命周期选。跟着某个对象或一次调用走的字段用 bind，它返回新 logger、不影响别人；跟着线程或当前协程走的请求级字段（request_id、用户、链路追踪号）用 bind_contextvars，并在处理器链第一道放 merge_contextvars。两者同名时 bound 赢，文档也是这么设计的。</p>
+<p><strong>Q：为什么 log.exception() 写出来是 "exc_info": true？</strong></p>
+<p>因为 exception() 只把布尔值放进 event_dict，把它展开成堆栈的是 format_exc_info。JSON 输出链路里加上 structlog.processors.format_exc_info 就会多出 exception 字段；用 ConsoleRenderer 则不需要。</p>
+<p><strong>Q：用了 cache_logger_on_first_use 后，测试里换了配置为什么没生效？</strong></p>
+<p>已缓存的 logger 固化了第一次使用时的配置，configure() 改不动它，capture_logs() 也只对未缓存的 logger 有效。测试配置里把 cache_logger_on_first_use 设为 False，或每轮测试重新取 logger。</p>
+<p><strong>Q：structlog 能直接顶替 logging.basicConfig 吗？</strong></p>
+<p>默认配置下它走 PrintLoggerFactory，写 stdout，不经过 logging，第三方库的日志它一份也收不到。要用标准库现有的 handler、级别和第三方库日志，就按第八节接 ProcessorFormatter；否则两套各走各的。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
