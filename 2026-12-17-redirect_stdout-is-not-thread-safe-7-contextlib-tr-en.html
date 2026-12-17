@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>redirect_stdout is not thread-safe: 7 contextlib traps - TechPassive</title>
+  <meta name="description" content="redirect_stdout replaces global sys.stdout and is not thread safe by docs. I measured cross-thread print capture, ExitStack LIFO unwinding, pop_all, and closing() traps.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>redirect_stdout is not thread-safe: 7 contextlib traps</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">contextlib</span><span class="tag">threading</span>
+  </div>
+  <div class="content">
+    <p>Most people touch <code>contextlib</code> only through <code>with open(...)</code>. The three tools that actually bite are <code>redirect_stdout</code>, <code>ExitStack</code>, and <code>closing</code>. In my previous article, <a href="https://yaohehe.github.io/2026-12-13-pythons-with-and-exitstack-where-exceptions-vanish-en.html" class="internal-link">Python's with and ExitStack: where exceptions vanish</a>, I measured which layer of a <code>with</code> statement gets to swallow an exception. This one moves to resources and output: <strong>whose global variable does redirect_stdout change, in what order does ExitStack unwind, and what exactly does closing() close</strong>. I tested every claim in this article on Windows 11 10.0.26300 with CPython 3.13.14; the official docs page docs.python.org/3/library/contextlib.html was fetched on 2026-12-17 and every English quote below is verbatim from it; source line numbers refer to my local <code>Lib/contextlib.py</code>.</p>
+<p><strong>TL;DR</strong>: <code>redirect_stdout</code> swaps the process-wide <code>sys.stdout</code>. The docs say verbatim *definitely not thread safe*. I measured 10 print calls from the main thread landing in another thread's buffer - 10/10, 100% captured, 0% reaching the real stdout. <code>ExitStack</code> unwinds strictly LIFO and <code>pop_all</code> is the only sanctioned way to carry resources out of a <code>with</code> block alive. <code>closing</code> does exactly one thing: unconditionally call <code>close()</code> on exit - and on a StringIO that throws your data away, so <code>getvalue()</code> afterwards raises <code>ValueError</code>.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="The three boundaries I measured in this article" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft1b70a022grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft1b70a022grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">The three boundaries I measured in this article</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">A thread redirects the global stdout</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Main thread print calls land in that buffer</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">ExitStack unwinds LIFO after the exception</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">pop_all keeps the file alive after the block</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">closing calls close unconditionally on exit</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>The three boundaries I measured in this article · diagram drawn from this article</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">Technologies referenced · icons from Simple Icons (CC0)</figcaption></figure><h2>Environment and evidence boundaries</h2>
+<ul><li>Windows 11 10.0.26300, CPython 3.13.14 (<code>sys.version</code> prints <code>3.13.14 (main, Jun 11 2026, 04:04:46)</code>).</li><li>Official docs: docs.python.org/3/library/contextlib.html, fetched 2026-12-17; quoted sentences are verbatim.</li><li>Source cross-check: local <code>Lib/contextlib.py</code> - <code>push</code> at L495, <code>enter_context</code> at L515, <code>callback</code> at L534, the unwind loop at L571-619, <code>closing.__exit__</code> at L363, the single-use guard at L139.</li><li>This article contains no affiliate or promotional links. Every error message below was reproduced on my machine and copied verbatim.</li></ul>
+<h2>redirect_stdout: a global swap, the whole process pays</h2>
+<p>The docs draw the reentrancy-versus-thread-safety line with an unusually blunt sentence about <code>redirect_stdout</code>:</p>
+<blockquote>being reentrant is not the same thing as being thread safe. redirect_stdout(), for example, is definitely not thread safe, as it makes a global modification to the system state by binding sys.stdout to a different stream.</blockquote>
+<p>In operational terms: it does not redirect the output of the current thread. It assigns a new value to the global name <code>sys.stdout</code>, so every yet-to-run print statement in the whole process falls into your buffer. I tested exactly that:</p>
+<pre><code>import io, threading, time
+from contextlib import redirect_stdout
+
+buf = io.StringIO()
+
+def worker():
+    with redirect_stdout(buf):
+        time.sleep(1.5)          # holds the global redirect for 1.5 s
+
+t = threading.Thread(target=worker)
+t.start()
+time.sleep(0.3)                  # inside the redirect window
+for i in range(10):
+    print("MAIN-LINE-%d" % i)    # where do these 10 lines go?
+t.join()
+captured = buf.getvalue()
+print(sum(1 for i in range(10) if ("MAIN-LINE-%d" % i) in captured))</code></pre>
+<p>Result: the capture count is 10 - 10/10, 100% of the lines ended up in <code>buf</code>, and 0% reached the real stdout. I ran the mirror experiment too: the main thread holds the redirect while a worker thread prints 6 lines, and 6/6 land in the main thread's buffer. No exception, no warning anywhere - the output is not lost, it is silently moved, and the first thing you will suspect is your logging setup.</p>
+<p>Reentrancy is real: the nested example from the docs works, the same <code>redirect_stdout</code> instance stacked twice writes both lines into the buffer (I measured both lines present). But reentrancy does not fix threading - no lock can, because during the window every other thread's output still lands in your buffer.</p>
+<p>The same docs page condemns the sibling tool with the same wording pattern: <code>chdir</code> is described as *Non parallel-safe context manager to change the current working directory. As this changes a global state, the working directory, it is not suitable for use in most threaded or async contexts.* And <code>redirect_stderr</code> swaps the global <code>sys.stderr</code> the same way. The common trait is "global mutation"; only the name differs.</p>
+<p>To collect output in a multithreaded process, do not redirect globally: give each thread its own buffer as a parameter, or switch to logging with per-thread handlers. The collection pitfalls are the same ones I recorded in <a href="https://yaohehe.github.io/2026-10-23-python-logging-tested-6-real-errors-and-lost-recor-en.html" class="internal-link">six real errors in Python logging</a>.</p>
+<h2>ExitStack: unwinding is strictly LIFO</h2>
+<p>The docs promise exactly one sentence about order: <em></em>. I measured a mixed registration sequence:</p>
+<pre><code>from contextlib import ExitStack
+
+log = []
+
+class CM:
+    def __init__(self, name):
+        self.name = name
+    def __enter__(self):
+        log.append("enter:" + self.name)
+        return self
+    def __exit__(self, et, ev, tb):
+        log.append("exit:" + self.name)
+        return False
+
+try:
+    with ExitStack() as stack:
+        stack.enter_context(CM("a"))
+        stack.enter_context(CM("b"))
+        stack.callback(lambda: log.append("cb1"))
+        stack.enter_context(CM("c"))
+        raise ValueError("boom")
+except ValueError as e:
+    print("caught:", e)
+print(log)</code></pre>
+<p>The sequence is <code>enter:a</code>, <code>enter:b</code>, <code>enter:c</code>, <code>exit:c</code>, <code>cb1</code>, <code>exit:b</code>, <code>exit:a</code> - strict reverse registration order, and mixing <code>callback</code> with <code>enter_context</code> does not disturb it. The source comment says it verbatim: *Callbacks are invoked in LIFO order to match the behaviour of nested context managers* (L578-579).</p>
+<p>The more useful case is partial failure: the docs promise *All opened files will automatically be closed at the end of the with statement, even if attempts to open files later in the list raise an exception*. I opened one file successfully, then a second <code>open</code> raised <code>FileNotFoundError</code>, and after the unwind the first file's <code>closed</code> attribute was <code>True</code> - everything registered gets rolled back, and nothing unregistered is touched.</p>
+<p>The semantic differences between the three registration entry points are the part I got wrong first:</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Entry point</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Is <code>__enter__</code> called?</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">What the exit callback receives</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Can it suppress an exception?</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>enter_context(cm)</code></td><td style="border:1px solid #ddd;padding:8px;">yes</td><td style="border:1px solid #ddd;padding:8px;"><code>(type, exc, tb)</code> or <code>(None, None, None)</code></td><td style="border:1px solid #ddd;padding:8px;">yes</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>push(cm)</code> with <code>__exit__</code></td><td style="border:1px solid #ddd;padding:8px;">no</td><td style="border:1px solid #ddd;padding:8px;">same as above</td><td style="border:1px solid #ddd;padding:8px;">yes</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>push(fn)</code> plain callable</td><td style="border:1px solid #ddd;padding:8px;">n/a</td><td style="border:1px solid #ddd;padding:8px;">called as a 3-argument function</td><td style="border:1px solid #ddd;padding:8px;">yes</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>callback(fn, *args)</code></td><td style="border:1px solid #ddd;padding:8px;">n/a</td><td style="border:1px solid #ddd;padding:8px;">called with your args, no exception info</td><td style="border:1px solid #ddd;padding:8px;">no</td></tr></tbody></table>
+<p>The docstring of <code>callback</code> says *Cannot suppress exceptions*, and I verified it: a callback returning <code>True</code> does not stop the <code>ValueError</code> from propagating (the wrapper always returns <code>False</code>). The docstring of <code>push</code> says *Can suppress exceptions the same way __exit__ method can*. The two are not symmetric; source lines L534 and L495 respectively.</p>
+<h2>pop_all: the only door that keeps resources alive</h2>
+<p>The official description of <code>pop_all</code> is *Preserve the context stack by transferring it to a new instance*. The implementation (L488-492) is blunt: hand the internal deque to the new instance and leave the original one empty. I measured:</p>
+<pre><code>from contextlib import ExitStack
+
+st = ExitStack()
+f3 = st.enter_context(open("data.txt", "r"))
+st2 = st.pop_all()
+st.close()            # original stack is empty now
+print(f3.closed)      # False - the file is still open
+st2.close()
+print(f3.closed)      # True - only closing the new stack closes the file</code></pre>
+<p>This is the only documented channel where a <code>with</code> block ends and the resources stay alive. The typical scenario: assemble a batch of resources inside a helper function and hand ownership to the caller. Without <code>pop_all</code>, leaving the block closes everything immediately.</p>
+<h2>closing: unconditional close, including your data</h2>
+<p>The source of <code>closing</code> is four lines (L361-364): <code>__enter__</code> returns <code>thing</code> unchanged, and <code>__exit__</code> calls <code>self.thing.close()</code> without looking at anything. The official positioning is *most useful for third party types that don't support context managers* - an exit hook for third-party objects that never implemented the <code>with</code> protocol. The trouble is exactly the word "unconditionally":</p>
+<pre><code>import io
+from contextlib import closing
+
+sio = io.StringIO()
+with closing(sio):
+    sio.write("hello")
+sio.getvalue()    # ValueError: I/O operation on closed file</code></pre>
+<p>Almost everyone who wants to read the result after the block hits this. <code>StringIO.close()</code> discards the buffer, <code>closing</code> calls it for you, and the data is gone. The fix is direct: use <code>with StringIO() as s:</code> and read inside the block, or copy <code>s.getvalue()</code> into a variable before leaving the block.</p>
+<p>Second boundary: when the object has no <code>close</code> method at all, the error fires in the exit phase, not on entry. I raised a <code>ValueError("in-flight")</code> inside <code>with closing(NoClose()):</code> and the exception that actually propagated was <code>AttributeError: 'NoClose' object has no attribute 'close'</code>, with the original <code>ValueError</code> attached as <code>__context__</code> (the traceback shows *During handling of the above exception, another exception occurred*). A broad <code>except AttributeError</code> handler will bury the real business error.</p>
+<p>Third boundary: <code>closing</code> a generator really closes it. After the block, <code>gi_frame</code> became <code>None</code> and the next <code>next()</code> returned <code>StopIteration</code> - that is termination, not leak repair. The one-line rule: <strong>objects that support the with protocol should be used with <code>with</code> directly, not wrapped in closing</strong>. I also verified that calling <code>close()</code> a second time on a file passes silently - harmless, but pointless.</p>
+<h2>Reusing a single-use instance: AttributeError, not the error you expect</h2>
+<p>What happens on the second <code>with</code> of a <code>@contextmanager</code> instance? I measured:</p>
+<pre><code>from contextlib import contextmanager
+
+@contextmanager
+def res():
+    yield 1
+
+cm = res()
+with cm as v:      # first use, fine
+    print(v)
+with cm as v:      # second use
+    pass
+# AttributeError: '_GeneratorContextManager' object has no attribute 'args'</code></pre>
+<p>Not <code>RuntimeError: generator didn't yield</code> (that message belongs to a generator function without a yield), but a far more confusing <code>AttributeError</code>. The root cause is at L139:</p>
+<pre><code>del self.args, self.kwds, self.func</code></pre>
+<p><code>__enter__</code> deliberately deletes these attributes; the comment says *they are only needed for recreation, which is not possible anymore*. The single-use guard is implemented by deleting attributes, so the second entry explodes on a missing attribute. Fix: build a fresh instance each time - <code>with res() as v:</code> - and never store the instance for reuse.</p>
+<h2>Troubleshooting: four real errors and their fixes</h2>
+<p>All four errors were reproduced verbatim on my machine; see the environment section above.</p>
+<p><strong>Error 1 - <code>TypeError: cb0() takes 0 positional arguments but 3 were given</code></strong></p>
+<ul><li>Symptom: you pass a plain function to <code>stack.push()</code>, and the crash happens when the <code>with</code> block exits. With a zero-argument lambda the message is <code>TypeError: &lt;lambda&gt;() takes 0 positional arguments but 3 were given</code>.</li><li>Cause: <code>push</code> (L495-511) treats anything without <code>__exit__</code> as a callable - the docs line is <em>assume it's a callable</em> - and the unwind loop (L591-596) calls it as <code>cb(*exc_details)</code>, a three-argument signature. <code>callback()</code> wraps your function and calls it with exactly the arguments you passed.</li><li>Fix: route plain functions through <code>stack.callback(fn, <em>args)</code>; if you must use <code>push</code>, declare the function as <code>def fn(et, ev, tb)</code> or add <code></em>exc_info</code>.</li></ul>
+<pre><code>def cb0():
+    print("zero-arg ok")
+
+with ExitStack() as st:
+    st.callback(cb0)     # works
+
+with ExitStack() as st:
+    st.push(cb0)         # TypeError: cb0() takes 0 positional
+                         # arguments but 3 were given</code></pre>
+<p><strong>Error 2 - <code>ValueError: I/O operation on closed file</code></strong></p>
+<ul><li>Symptom: you write into a <code>StringIO</code> inside <code>with closing(StringIO())</code> and call <code>getvalue()</code> after the block. Pointing <code>redirect_stdout</code> at an already-closed StringIO and printing raises the same error (reproduced).</li><li>Cause: <code>closing.__exit__</code> (L363) calls <code>close()</code> unconditionally, and <code>StringIO.close()</code> discards the buffer.</li><li>Fix: copy <code>s.getvalue()</code> into a variable inside the block, or use <code>with StringIO() as s:</code>.</li></ul>
+<p><strong>Error 3 - <code>AttributeError: 'NoWrite' object has no attribute 'write'</code></strong></p>
+<ul><li>Symptom: the object you passed to <code>redirect_stdout(obj)</code> has no <code>write</code> method; the first print inside the block crashes. The mirror case is <code>closing</code> raising <code>'NoClose' object has no attribute 'close'</code> in the exit phase.</li><li>Cause: <code>redirect_stdout</code> only assigns on entry and validates nothing (same for <code>redirect_stderr</code> and <code>closing</code>); the error is deferred until first real use.</li><li>Fix: check <code>hasattr(obj, "write")</code> before entering, or pass an <code>io.StringIO()</code> / a real file object.</li></ul>
+<p><strong>Error 4 - <code>AttributeError: '_GeneratorContextManager' object has no attribute 'args'</code></strong></p>
+<ul><li>Symptom: the second <code>with</code> on a <code>@contextmanager</code> instance.</li><li>Cause: the single-use guard at L139, <code>del self.args, self.kwds, self.func</code>.</li><li>Fix: call the decorated function again to build a new instance.</li></ul>
+<h2>When to use which tool</h2>
+<ul><li><code>redirect_stdout</code>: single-threaded scripts, CLI entry points, and test fixtures that capture your own code's output. In a multithreaded process, a global redirect is a trap; use logging or per-thread buffers - the concurrency trade-offs are in my <a href="https://yaohehe.github.io/2026-11-04-threadpoolexecutor-vs-asyncio-8-workers-beat-20-en.html" class="internal-link">ThreadPoolExecutor vs asyncio comparison</a>.</li><li><code>ExitStack</code>: when the number of resources is unknown at write time, when registration is conditional, or when ownership moves to the caller (<code>pop_all</code>). For the mutex and ownership boundary, see <a href="https://yaohehe.github.io/2026-11-16-python-file-locking-what-threadinglock-never-did-en.html" class="internal-link">the file lock that threading.Lock never fixed</a>.</li><li><code>closing</code>: only as a fallback for third-party objects without <code>with</code> support. Standard library objects - files, StringIO, sockets - go through <code>with obj as x:</code> directly.</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q: Can a lock make redirect_stdout thread-safe?</strong></p>
+<p>No. A lock only makes the swap itself mutually exclusive; it cannot change the fact that the swapped target is a global variable. During the window, any thread's print still lands in your buffer - I measured 10/10, 100% captured. The docs call it <em></em>. Use logging or per-thread buffers instead.</p>
+<p><strong>Q: What is the real difference between callback and push?</strong></p>
+<p>Three things. <code>push</code> calls a plain callable with three exception arguments (a zero-argument function raises <code>TypeError</code>), while <code>callback</code> calls yours with the arguments you passed. <code>push</code> can suppress an exception by returning a true value, <code>callback</code> never can (docstring: *Cannot suppress exceptions*). And <code>push</code> on an object with <code>__exit__</code> registers the exit method without ever calling <code>__enter__</code> - only <code>enter_context</code> enters.</p>
+<p><strong>Q: How is closing different from using with on the object?</strong></p>
+<p><code>closing.__enter__</code> returns the object unchanged and <code>closing.__exit__</code> calls <code>close()</code> unconditionally, while the with protocol lets the object decide both steps. Wrapping a with-capable object in <code>closing</code> is a downgrade and also destroys the "read the result on exit" pattern (the StringIO case measured above). Reserve it for third-party objects.</p>
+<p><strong>Q: What is the right way to collect output from worker threads?</strong></p>
+<p>Pass each thread its own <code>io.StringIO()</code> or file object - whoever produces the output owns the buffer - or use logging with per-thread handlers. A global <code>redirect_stdout</code> window swallows the whole process's output; I measured 0% left on the real stdout.</p>
+<p>The exception-routing layer (who may swallow an exception and where the chain breaks) is covered in my previous piece <a href="https://yaohehe.github.io/2026-12-13-pythons-with-and-exitstack-where-exceptions-vanish-en.html" class="internal-link">Python's with and ExitStack: where exceptions vanish</a>; this article covers the resource and output boundary. Together the two form a complete map of with semantics.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
