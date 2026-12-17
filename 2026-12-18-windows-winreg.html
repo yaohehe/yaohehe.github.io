@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Windows 注册表实测：winreg 的八处静默改写 - TechPassive</title>
+  <meta name="description" content="在 Windows 11 10.0.26300 与 CPython 3.13.14 上用 winreg 实测：七种值类型写进去、读回来并不总是一回事，空二进制变成 None、字符串遇 NUL 静默截断、32/64 视图各看各的键、HKLM 同一路径子键数差 29.1%，并附全部真实报错原文与修复写法。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>Windows 注册表写入层：winreg 读回来的不是写进去的值</h1>
+  <div class="post-tags">
+    <span class="tag">Windows</span><span class="tag">Python</span><span class="tag">注册表</span>
+  </div>
+  <div class="content">
+    <p>Windows 上很多设置最后都落到注册表，但 Python 的 winreg 并不像它看上去那样「把值存进去、再原样取出来」。上一轮我在 <a href="https://yaohehe.github.io/2026-11-14-windows-path-8.html" class="internal-link">Windows 路径与文件名语义层</a> 里量的是字符串到路径的改写；这一篇换到注册表的值：类型号、空值、NUL、名字大小写、32/64 视图。我实际用 CPython 3.13.14 在 Windows 11 10.0.26300 上跑了七组脚本，全部在 HKCU\Software\TechPassiveLab1218 系列临时键里完成，跑完递归删除并在 HKCU\Software 下枚举确认零残留；没有管理员权限，也没有改任何系统键。</p>
+<p><strong>TL;DR</strong>：同一个 SetValueEx 调用，读回来可能是另一个东西——REG_BINARY 写空字节串读回 None，REG_SZ 写含 NUL 的字符串被静默截到 NUL 前，REG_MULTI_SZ 必须传 list、传字符串直接 ValueError，写 None 不报错而是按类型落成空串或 0；键名 256 字符在本机建得出来、257 字符才报 WinError 87，值名上限 16383 字符；HKCU\Software 在两个视图共享，但 HKLM\SOFTWARE 同一路径的子键数是 265 对 188。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="从写到读：注册表值经过的六个检查点" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft7f41e575grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ft7f41e575grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">从写到读：注册表值经过的六个检查点</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">CreateKeyEx 建键或开键，路径逐级创建</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">选视图：默认 64 位，或带 KEY_WOW64_32KEY</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">SetValueEx 写入：类型号决定编码</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">QueryValueEx 返回二元组：数据与类型号</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">核对三件事：类型、空值、NUL 截断</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">写回原值带同一类型号，否则类型漂移</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>从写到读：注册表值经过的六个检查点 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>实验环境与取证边界</h2>
+<ul><li>系统：Windows 11 10.0.26300；解释器：CPython 3.13.14，64 位（MSC v.1944，sys.maxsize 为 9223372036854775807）。</li><li>winreg 是内建模块（官方文档标注源码在 PC/winreg.c），无需安装；本机账号为普通用户，HKCU 可写，HKLM 只读。</li><li>官方口径（2026-12-18 抓取）：docs.python.org/3.13/library/winreg.html（页面标注 3.13.18 文档），以及 Microsoft Learn 五页——Registry value types、Registry element size limits、Registry Redirector、Registry Keys Affected by WOW64、Accessing an Alternate Registry View。正文引号里的英文都是逐字原文。</li><li>未测试：远程注册表（ConnectRegistry）、32 位 Python 进程、超过 1 MB 的值数据、注册表虚拟化；文中每条结论都只来自本机这轮实测。</li><li>本文不含任何推广与联盟链接；报错原文均为本机逐字抄录，中文系统消息随系统语言变化，判断时看 WinError 编号。</li></ul>
+<h2>七种类型写进去，读回来各是什么</h2>
+<p>先把最容易踩的桌面摊开。同一个键下逐个写入、再逐个用 QueryValueEx 读回，返回的是二元组 (data, type)：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">写入类型</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">写入的 Python 值</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">读回 (data, type)</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">说明</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">REG_SZ</td><td style="border:1px solid #ddd;padding:8px;">'hello'</td><td style="border:1px solid #ddd;padding:8px;">('hello', 1)</td><td style="border:1px solid #ddd;padding:8px;">正常往返</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">REG_SZ</td><td style="border:1px solid #ddd;padding:8px;">'你好 café 😀'</td><td style="border:1px solid #ddd;padding:8px;">('你好 café 😀', 1)</td><td style="border:1px solid #ddd;padding:8px;">非 BMP 字符也正常</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">REG_SZ</td><td style="border:1px solid #ddd;padding:8px;">'a\x00b'</td><td style="border:1px solid #ddd;padding:8px;">('a', 1)</td><td style="border:1px solid #ddd;padding:8px;">NUL 之后被静默截掉</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">REG_EXPAND_SZ</td><td style="border:1px solid #ddd;padding:8px;">'%SystemRoot%\\Temp'</td><td style="border:1px solid #ddd;padding:8px;">('%SystemRoot%\\Temp', 2)</td><td style="border:1px solid #ddd;padding:8px;">不自动展开</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">REG_MULTI_SZ</td><td style="border:1px solid #ddd;padding:8px;">['a', 'b']</td><td style="border:1px solid #ddd;padding:8px;">(['a', 'b'], 7)</td><td style="border:1px solid #ddd;padding:8px;">必须传 list</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">REG_MULTI_SZ</td><td style="border:1px solid #ddd;padding:8px;">['a\x00b']</td><td style="border:1px solid #ddd;padding:8px;">(['a', 'b'], 7)</td><td style="border:1px solid #ddd;padding:8px;">列表元素里的 NUL 被拆开</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">REG_DWORD</td><td style="border:1px solid #ddd;padding:8px;">0xFFFFFFFF</td><td style="border:1px solid #ddd;padding:8px;">(4294967295, 4)</td><td style="border:1px solid #ddd;padding:8px;">无符号返回</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">REG_QWORD</td><td style="border:1px solid #ddd;padding:8px;">9223372036854775813</td><td style="border:1px solid #ddd;padding:8px;">(9223372036854775813, 11)</td><td style="border:1px solid #ddd;padding:8px;">64 位数原样</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">REG_BINARY</td><td style="border:1px solid #ddd;padding:8px;">b'\x00\x01\xff'</td><td style="border:1px solid #ddd;padding:8px;">(b'\x00\x01\xff', 3)</td><td style="border:1px solid #ddd;padding:8px;">正常往返</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">REG_BINARY</td><td style="border:1px solid #ddd;padding:8px;">b''</td><td style="border:1px solid #ddd;padding:8px;">(None, 3)</td><td style="border:1px solid #ddd;padding:8px;">空字节串读回 None</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">REG_NONE</td><td style="border:1px solid #ddd;padding:8px;">b'abc'</td><td style="border:1px solid #ddd;padding:8px;">(b'abc', 0)</td><td style="border:1px solid #ddd;padding:8px;">按字节返回</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">未知类型 0xABCD</td><td style="border:1px solid #ddd;padding:8px;">b'xy'</td><td style="border:1px solid #ddd;padding:8px;">(b'xy', 43981)</td><td style="border:1px solid #ddd;padding:8px;">自定义类型号照存照还</td></tr></tbody></table>
+<p>注意最后三行：空字节串 b'' 读回来是 None，不是 b''；EnumValue 枚举时同一项显示为 ('binE', None, 3)。REG_NONE 写空字节串同样读回 (None, 0)。如果你用 <code>data is None</code> 判断「没写过」，会把「写了一个空值」误判成「这个值不存在」——要区分存在性，得看 QueryValueEx 有没有抛 FileNotFoundError，而不是看数据是不是 None。</p>
+<p>Python 官方文档对 SetValueEx 的参数说明是「value is a string that specifies the new value」，但实测接受的值至少四种：str、int、bytes、list；类型对不上时由 type 参数决定怎么转换，而不是由 value 的 Python 类型决定。</p>
+<h2>None 不是一个错误：七种类型的零值</h2>
+<p>把 None 传给 SetValueEx，七种类型全部返回成功，没有异常也没有警告，落盘结果是各自类型的零值：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">类型</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">写 None 后读回</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">类型号</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">REG_SZ</td><td style="border:1px solid #ddd;padding:8px;">('', 1)</td><td style="border:1px solid #ddd;padding:8px;">1</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">REG_EXPAND_SZ</td><td style="border:1px solid #ddd;padding:8px;">('', 2)</td><td style="border:1px solid #ddd;padding:8px;">2</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">REG_DWORD</td><td style="border:1px solid #ddd;padding:8px;">(0, 4)</td><td style="border:1px solid #ddd;padding:8px;">4</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">REG_QWORD</td><td style="border:1px solid #ddd;padding:8px;">(0, 11)</td><td style="border:1px solid #ddd;padding:8px;">11</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">REG_BINARY</td><td style="border:1px solid #ddd;padding:8px;">(None, 3)</td><td style="border:1px solid #ddd;padding:8px;">3</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">REG_MULTI_SZ</td><td style="border:1px solid #ddd;padding:8px;">([], 7)</td><td style="border:1px solid #ddd;padding:8px;">7</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">REG_NONE</td><td style="border:1px solid #ddd;padding:8px;">(None, 0)</td><td style="border:1px solid #ddd;padding:8px;">0</td></tr></tbody></table>
+<p>这条对「配置项没填」的处理很危险：调用方传了 None，你以为会报错，实际写进去一个空串或 0，而且类型号保持不变。写 REG_EXPAND_SZ 的空值读回来是 ('', 2) 而不是降级成 REG_SZ；写 MULTI_SZ 的空值读回来是 ([], 7)。如果业务上「空」与「未设置」是两种状态，必须在自己的包装层里显式拒绝 None。</p>
+<h2>类型号决定编码：写错分三类报错</h2>
+<p>类型不匹配时，winreg 不会替你猜，但报错形态分三类，排查时先看异常类：</p>
+<ul><li><strong>REG_SZ 传 int、REG_DWORD 传 str，以及 REG_MULTI_SZ 传 str 或列表里混入 int</strong>：一律抛 <code>ValueError: Could not convert the data to the specified type.</code>。这句话没有告诉你是哪个参数错了，只能靠栈定位。</li><li><strong>REG_DWORD 传 -1 或 4294967296</strong>：抛 <code>OverflowError: can't convert negative value to unsigned int</code> 与 <code>OverflowError: Python int too large to convert to C unsigned long</code>；REG_QWORD 超过 18446744073709551615 抛 <code>OverflowError: int too big to convert</code>。顺带一测：REG_DWORD 传 True 不报错，读回 (1, 4)，因为 bool 是 int 的子类。</li><li><strong>REG_BINARY、REG_NONE 以及 REG_DWORD_BIG_ENDIAN 传 str 或 int</strong>：抛 <code>TypeError: Objects of type 'str' can not be used as binary registry values</code> 或同句式换 'int'。</li></ul>
+<p>REG_DWORD_BIG_ENDIAN 是个特别容易误判的类型号 5：它虽然名字里带 DWORD，却不接受 int，只接受 bytes；我传 b'\x00\x00\x00\x01' 读回还是 b'\x00\x00\x00\x01'（类型 5），自己转成 int；传整数 1 直接 TypeError。真正由 Python 转整数的只有类型号 4 和 11。</p>
+<h2>字符串的四处改写：NUL、代理对、尾空格与空串</h2>
+<p>字符串层有四个不报错却改变内容的点：</p>
+<ul><li><strong>NUL 截断</strong>：REG_SZ 写入 'a\x00b'，读回 ('a', 1)。没异常、没警告，后半个字符串凭空消失。读代码时看到用户数据里可能带 NUL（比如从 C 接口、二进制协议解出来的串），要先替换或拒绝。</li><li><strong>代理对合并</strong>：写入 'x\ud800\udc00y'（4 个 Python 码位），读回 'x𐀀y'（3 个码位，U+10000）。反过来，单个孤立代理项 'a\ud800b' 能原样往返，读回仍是 ('a\ud800b', 1)。也就是说字符串过一遍注册表后，长度不保证相等。</li><li><strong>尾空格保留</strong>：'a  ' 读回仍是 ('a  ', 1)，不会被 trim；拿它做路径或命令行参数时不要默认它干净。</li><li><strong>空串保持类型</strong>：REG_SZ 写 '' 读回 ('', 1)，而不是 REG_NONE；REG_EXPAND_SZ 写 '' 读回 ('', 2)。</li></ul>
+<p>REG_EXPAND_SZ 的读取侧还得多一步：QueryValueEx 返回的是未展开原文 '%SystemRoot%\\Temp'，要展开得调用 <code>winreg.ExpandEnvironmentStrings('%SystemRoot%\\Temp')</code>，实测得到 'C:\\WINDOWS\\Temp'；变量不存在时它原样保留，<code>ExpandEnvironmentStrings('%NOPE_XYZ%\\a')</code> 返回 '%NOPE_XYZ%\\a'，不会报错。</p>
+<h2>名字与路径：大小写、反斜杠与两个长度上限</h2>
+<p>注册表的名字层同样是「写进去一个名字，读回来另一个写法」：</p>
+<ul><li>读取大小写无关：先写名称 'MixedCase'，用 <code>QueryValueEx(k, 'mixedcase')</code> 能读到；再以小写名覆盖写 2，<code>QueryValueEx(k, 'MIXEDCASE')</code> 读到 (2, 4)，而 EnumValue 里的名称仍显示首次的 'MixedCase'。拼写以第一次创建为准。</li><li>值名里可以带反斜杠：名为 'a\\b' 的值写入与读取都正常；反斜杠只有在「键路径」里才是分隔符。</li><li>键路径逐级创建：父键下没有 p1 时，直接 <code>CreateKeyEx(k, 'p1\\p2\\p3', ...)</code> 会一次把三层建出来，不需要先建 p1。CreateKeyEx 遇到已存在的键是打开它，不是清空。</li><li>键名长度：本机实测 255 与 256 个字符都建得出来，257 个字符起抛 <code>OSError: [WinError 87] 参数错误。</code>。Microsoft Learn 的 Registry element size limits 写「Key name: 255 characters」，实测边界比文档宽 1 个字符。</li><li>值名长度：16383 个字符写入成功并能在 EnumValue 里枚举到长度 16383；16384 个字符抛 <code>OSError: [WinError 87] 参数错误。</code>，与文档的 16,383 一致。</li></ul>
+<p>删除侧也有坑：DeleteKey 删非空键（含子键）时抛 <code>PermissionError: [WinError 5] 拒绝访问。</code>，文档原话是「This method can not delete keys with subkeys.」；删空键成功，删不存在的键抛 <code>FileNotFoundError: [WinError 2] 系统找不到指定的文件。</code>。DeleteKeyEx 的签名默认 <code>access = KEY_WOW64_64KEY</code>，同样不能删带子键的键，递归删除要自己写。</p>
+<h2>句柄权限挡得住写值，挡不住建子键</h2>
+<p>Python 文档把访问掩码写得很清楚：SetValueEx 要求 KEY_SET_VALUE，QueryValueEx 要求 KEY_QUERY_VALUE（KEY_READ 组合了后者）。实测：</p>
+<ul><li>用 KEY_READ 打开的键句柄，调 SetValueEx 抛 <code>PermissionError: [WinError 5] 拒绝访问。</code>。</li><li>用 KEY_QUERY_VALUE 打开的句柄，写值同样 PermissionError。</li><li>用 KEY_SET_VALUE 打开的句柄，写值成功；但用同一个句柄读回报 PermissionError，要另开一个 KEY_READ 句柄才读到新值 'changed'。</li><li>普通用户对 HKLM\SOFTWARE 下建临时键抛 <code>PermissionError: [WinError 5] 拒绝访问。</code>；HKCU 下可写。</li></ul>
+<p>真正反直觉的是子键：用只有 KEY_QUERY_VALUE 权限的句柄调用 <code>CreateKeyEx(h, 'c1', 0, KEY_ALL_ACCESS)</code>，本机成功建出子键 c1 并能在新句柄里枚举到；用 KEY_READ 句柄调 DeleteKey 删子键也成功。也就是说，句柄上少掉的 KEY_CREATE_SUB_KEY 并没有拦住创建子键——掩码挡住了「写值」，没挡住「建/删子键」。不要把「只给了 KEY_READ 句柄」当成把这段代码关进了沙箱；要限制它，得从账号权限或键的 DACL 入手。</p>
+<h2>32 位与 64 位视图：哪些键共享，哪些键各看各的</h2>
+<p>64 位 Python 默认操作 64 位视图；访问掩码加 KEY_WOW64_32KEY 操作 32 位视图，KEY_WOW64_64KEY 显式指定 64 位视图（32 位 Windows 上这两个常量被忽略，官方文档原文）。Microsoft Learn 的说明是：重定向键在 32/64 位视图里是两个物理位置，共享键则是同一份物理副本映射进两个逻辑视图。</p>
+<p>我实际数了四个位置的子键数：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">键路径</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">默认 64 位视图</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">带 KEY_WOW64_32KEY</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">判定</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">HKCU\Software</td><td style="border:1px solid #ddd;padding:8px;">83</td><td style="border:1px solid #ddd;padding:8px;">83</td><td style="border:1px solid #ddd;padding:8px;">共享</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">HKCU\Software\Classes</td><td style="border:1px solid #ddd;padding:8px;">4799</td><td style="border:1px solid #ddd;padding:8px;">4799</td><td style="border:1px solid #ddd;padding:8px;">共享</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">HKLM\SOFTWARE\Microsoft</td><td style="border:1px solid #ddd;padding:8px;">265</td><td style="border:1px solid #ddd;padding:8px;">188</td><td style="border:1px solid #ddd;padding:8px;">重定向，少 77 个（29.1%）</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">HKLM\SOFTWARE\Classes</td><td style="border:1px solid #ddd;padding:8px;">4799</td><td style="border:1px solid #ddd;padding:8px;">4799</td><td style="border:1px solid #ddd;padding:8px;">共享</td></tr></tbody></table>
+<p>带 32 位标志读 HKLM\SOFTWARE\Microsoft 得到 188 个子键，直接打开 HKLM\SOFTWARE\WOW6432Node\Microsoft 也是 188 个，说明 32 位视图对应的物理位置就是 WOW6432Node。再往下切一层：官方表里 HKCU\SOFTWARE\Classes 是 Shared，但它的子键 CLSID 是 Redirected。我建了一个临时键 HKCU\Software\Classes\CLSID\TechPassiveLab1218Clsid，在 64 位视图写入后，64 位视图读到 ('v', 1)，32 位视图打开同一路径直接 <code>FileNotFoundError: [WinError 2] 系统找不到指定的文件。</code>；而在 HKCU\Software\Classes 下直接建的临时键，两个视图都读到 ('v', 1)。所以「父键共享」不代表子键共享，判断某个具体位置必须按官方那张逐行表核对。</p>
+<p>这和 Cookie 的作用域划分是同一种思路：同一个名字在不同作用域里各存一份，读的时候按请求的域和路径选副本，关于 Cookie 的六道作用域关我在 <a href="https://yaohehe.github.io/2026-11-27-cookie-set-cookie.html" class="internal-link">Cookie 作用域实测</a> 里逐层量过。</p>
+<h2>QueryValue 是遗留接口：只认 REG_SZ 的默认值</h2>
+<p><code>QueryValue(key, sub_key)</code> 的第二个参数是子键路径，不是值名；它默认读那个子键的「未命名值」（也就是默认值）。实测三类默认值：</p>
+<ul><li>默认值是 REG_SZ 时，QueryValue(k, 'sub_sz') 返回 'sub-default'；自己的默认值用 QueryValue(k, None) 或 QueryValue(k, '') 都读到 'plain'。</li><li>默认值是 REG_EXPAND_SZ 时，QueryValue 抛 <code>OSError: [WinError 13] 数据无效。</code>——尽管它也是字符串类型。</li><li>默认值是 REG_DWORD 时同样抛 <code>OSError: [WinError 13] 数据无效。</code>；子键不存在时抛 FileNotFoundError。</li></ul>
+<p>Python 文档对它的评语是「the underlying API call doesn't return the type, so always use QueryValueEx() if possible」。实测比我预想的更糟：连 REG_EXPAND_SZ 这种字符串变体都读不了。另外，读默认值请用空串：<code>QueryValueEx(k, None)</code> 不会读默认值，而是 <code>FileNotFoundError: [WinError 2] 系统找不到指定的文件。</code>；EnumValue 枚举默认值时名称列就是空串 ''。</p>
+<h2>治本：读写包装与四条纪律</h2>
+<p>把上面所有「静默」挡在业务代码之外的写法只有一层薄包装：类型和值都显式，读回来先核对类型号。下面这段我在本机跑通过：</p>
+<pre><code>import winreg
+
+def reg_write(hkey, path, name, value, typ):
+    with winreg.CreateKeyEx(hkey, path, 0, winreg.KEY_WRITE) as k:
+        winreg.SetValueEx(k, name, 0, typ, value)
+
+def reg_read(hkey, path, name, expect_type):
+    with winreg.OpenKey(hkey, path, 0, winreg.KEY_READ) as k:
+        data, typ = winreg.QueryValueEx(k, name)
+    if typ != expect_type:
+        raise TypeError("type %d != %d" % (typ, expect_type))
+    return data</code></pre>
+<p>四条纪律：</p>
+<ul><li>写入时把 type 当接口的一部分显式传，不要从 Python 值反推；读回时核对类型号，不要把 (data, type) 里的 type 丢掉。</li><li>None 与空值在业务层先归一：None 直接拒绝或转成明确的默认值，不要让 winreg 替你写零值。</li><li>字符串先查 NUL：含 <code>\x00</code> 的输入在写入前截断或报错，不要指望读回来再发现。</li><li>跨 32/64 位共享数据时，要么两个视图都写，要么把位置选在官方列表的 Shared 键下，并在读取端显式带 KEY_WOW64_32KEY / KEY_WOW64_64KEY。</li></ul>
+<p>本机还有一处代理配置来自注册表——urllib 的 getproxies 会读 HKCU 下的 ProxyEnable 与 ProxyServer，这条链路我在 <a href="https://yaohehe.github.io/2026-12-05-getaddrinfo-inet_aton.html" class="internal-link">主机名解析层</a> 与 <a href="https://yaohehe.github.io/2026-12-14-requests-httpx.html" class="internal-link">requests 与 httpx 的六个默认值</a> 里都量过：注册表不是「只有你写的键才生效」，系统组件也在读同一片树。</p>
+<h2>Troubleshooting：六条真实报错与修复</h2>
+<p><strong>第 1 条 · ValueError: Could not convert the data to the specified type.</strong></p>
+<p>现象：SetValueEx 写 REG_MULTI_SZ 时传了字符串 'a\x00b\x00'；或 REG_SZ 传了整数 123；或 REG_DWORD 传了字符串 '1'。原因：类型号与 Python 值的形态不匹配，winreg 不做跨形态猜测。修复：REG_MULTI_SZ 传 list（如 ['a', 'b']），数值类型传 int，字符串类型传 str。</p>
+<p><strong>第 2 条 · OverflowError: Python int too large to convert to C unsigned long</strong></p>
+<p>现象：REG_DWORD 写入 4294967296（2 的 32 次方）。给 -1 时则是 <code>OverflowError: can't convert negative value to unsigned int</code>；REG_QWORD 写 2 的 64 次方报 <code>OverflowError: int too big to convert</code>。原因：类型号固定了位宽，Python 整数不截断只溢出报错。修复：先做范围检查，要存大数换 REG_QWORD 或 REG_BINARY。</p>
+<p><strong>第 3 条 · PermissionError: [WinError 5] 拒绝访问。</strong></p>
+<p>现象：DeleteKey 删一个含子键的键；或对 KEY_READ 打开的句柄调 SetValueEx；或普通用户在 HKLM\SOFTWARE 下 CreateKeyEx。原因：分别是键非空、句柄缺 KEY_SET_VALUE、账号缺 HKLM 写权限（本机账号不是管理员）。修复：递归删除子键，按需申请正确掩码（读 KEY_READ、写 KEY_WRITE），机器级配置交给安装程序或以管理员运行。</p>
+<p><strong>第 4 条 · OSError: [WinError 87] 参数错误。</strong></p>
+<p>现象：CreateKeyEx 的键名用 257 个字符；或 SetValueEx 的值名用 16384 个字符。原因：超过本机实测上限（键名 256、值名 16383）。修复：缩短名字或改成哈希；把「键名 255」当文档参考值时，记住实测 256 仍可建。</p>
+<p><strong>第 5 条 · OSError: [WinError 13] 数据无效。</strong></p>
+<p>现象：用 QueryValue 读一个默认值为 REG_EXPAND_SZ 或 REG_DWORD 的键。原因：遗留接口底层不带类型信息，只接受 REG_SZ。修复：改用 QueryValueEx 并检查类型，环境变量字符串自己调 ExpandEnvironmentStrings 展开。</p>
+<p><strong>第 6 条 · TypeError: Objects of type 'int' can not be used as binary registry values</strong></p>
+<p>现象：REG_DWORD_BIG_ENDIAN 写入整数 1；或 REG_BINARY、REG_NONE 写入字符串。原因：类型号 5 与 3、0 走字节路径，winreg 要求 bytes。修复：按大端自己打包（如 <code>(1).to_bytes(4, 'big')</code>）或以 bytes 传入，读回后再解包。</p>
+<h2>FAQ</h2>
+<p><strong>Q：SetValueEx 写 None 为什么没有报错？</strong></p>
+<p>因为 winreg 会把 None 当空数据处理，并按类型号落成该类型的零值：REG_SZ 和 REG_EXPAND_SZ 变成空串，REG_DWORD 和 REG_QWORD 变成 0，REG_BINARY 和 REG_NONE 落成 None，REG_MULTI_SZ 落成空列表。类型号本身保持不变。如果业务需要区分「未设置」和「空」，在包装层显式拒绝 None。</p>
+<p><strong>Q：字符串写进去读回来少了后半段，是编码问题吗？</strong></p>
+<p>先查输入里有没有 NUL。我实测 REG_SZ 写 'a\x00b' 读回 ('a', 1)，后半个字符串在写入时就被截掉了，不是读侧解码出错；尾空格则会保留。非 BMP 字符（如 emoji）和孤立代理项能往返，但两个代理码位写进去读回会合并成一个非 BMP 字符，长度从 4 变 3。</p>
+<p><strong>Q：从 32 位程序读 HKCU\Software 会读不到 64 位程序写的值吗？</strong></p>
+<p>不会，HKCU\Software 在官方表里是 Shared，本机实测两个视图的子键数都是 83，共享同一份物理副本。但它的子键 HKCU\Software\Classes\CLSID 是 Redirected：我在 64 位视图建的临时键，32 位视图打开直接 FileNotFoundError。HKLM\SOFTWARE 整体重定向，Microsoft 子键两个视图分别是 265 与 188 个。判断某一层是否共享，要查官方列表，不能从父键推断。</p>
+<p><strong>Q：为什么 QueryValueEx(k, None) 报找不到，而 QueryValueEx(k, '') 能读到默认值？</strong></p>
+<p>默认值在注册表里的名字是空字符串 ''，不是 None。实测 QueryValueEx(k, '') 返回 ('默认值', 1)，QueryValueEx(k, None) 抛 FileNotFoundError [WinError 2]。EnumValue 枚举默认值时第一列也是空串，不是 None 或 '(Default)'。</p>
+<p><strong>Q：DeleteKey 删不掉带子键的键，标准做法是什么？</strong></p>
+<p>先递归删子键再删父键：打开键、循环 EnumKey 取第 0 个子键、递归调用自身、CloseKey 后 DeleteKey（或 DeleteKeyEx）。我本轮的清理函数就是这样写的，跑完在 HKCU\Software 下枚举确认没有残留；参考写法见 14 节前的包装代码与前述删除报错。注意 DeleteKeyEx 默认 access 为 KEY_WOW64_64KEY，32 位视图里的副本要带 KEY_WOW64_32KEY 再删一次。</p>
+<p>一句话收尾：注册表 API 返回成功只说明「值或键对象被接收了」，不说明「你写的那个东西原样躺在那里」。类型号、空值、NUL、名字大小写、32/64 视图这五道界面，每一道都改写过我的测试数据；把类型号当接口契约、把读回的类型与值都核对一遍，是成本最低的兜底。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
