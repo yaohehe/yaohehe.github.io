@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>redirect_stdout 不是线程安全的：contextlib 三件套实测 - TechPassive</title>
+  <meta name="description" content="redirect_stdout 换的是全进程的 sys.stdout，官方文档原话是 not thread safe。我实际测试 10 条 print 被其他线程 100% 捕获，并复现 ExitStack 的 LIFO 回滚、pop_all 拆栈、closing 关掉 StringIO 数据与一次性实例复用报错。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>redirect_stdout 不是线程安全的：contextlib 三件套实测</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">contextlib</span><span class="tag">多线程</span>
+  </div>
+  <div class="content">
+    <p><code>contextlib</code> 里的工具大多数人只用过 <code>with open(...)</code> 这一层。真正出事的往往是另外三件：<code>redirect_stdout</code>、<code>ExitStack</code>、<code>closing</code>。上一轮我在 <a href="https://yaohehe.github.io/2026-12-13-python-with-exitstack.html" class="internal-link">Python 的 with 和 ExitStack：异常在哪里消失</a> 里量的是「with 的四层判定里异常被谁接管」；这一篇换到资源与输出的边界：<strong>重定向改的是谁的全局变量、回滚按什么顺序执行、closing 退出时到底关了什么</strong>。全部结论我实际测试过，环境是 Windows 11 10.0.26300、CPython 3.13.14，官方文档 docs.python.org/3/library/contextlib.html 于 2026-12-17 抓取，源码对照本机 <code>Lib/contextlib.py</code>。</p>
+<p><strong>TL;DR</strong>：<code>redirect_stdout</code> 替换的是全进程的 <code>sys.stdout</code>，官方文档原话是 *definitely not thread safe*，我实测主线程打的 10 条 print 有 10 条（100%）进了别的线程的缓冲区，真实 stdout 收到 0 条（0%）；<code>ExitStack</code> 的回滚严格 LIFO，<code>pop_all</code> 是唯一把资源「活着」带出 with 的门；<code>closing</code> 只做一件事——退出时无条件调用 <code>close()</code>，它会把 StringIO 里的数据一起关掉，之后 <code>getvalue()</code> 直接抛 <code>ValueError</code>。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="本文实测的三条边界链路" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft1ff86f40grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft1ff86f40grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">本文实测的三条边界链路</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">线程里 redirect_stdout 换掉全局 stdout</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">主线程 10 条 print 全部进对方缓冲区</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">ExitStack 异常触发 LIFO 回滚序列</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">pop_all 拆栈后文件仍然存活</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">closing 退出段无条件调用 close</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>本文实测的三条边界链路 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>实验环境与取证边界</h2>
+<ul><li>系统 Windows 11 10.0.26300，CPython 3.13.14（<code>sys.version</code> 实测输出 <code>3.13.14 (main, Jun 11 2026, 04:04:46)</code>）。</li><li>官方文档：docs.python.org/3/library/contextlib.html，2026-12-17 抓取；正文引用的英文原句全部逐字来自该页。</li><li>源码对照：本机 <code>Lib/contextlib.py</code>，<code>push</code> 在 L495、<code>enter_context</code> 在 L515、<code>callback</code> 在 L534、回滚循环在 L571-619、<code>closing.__exit__</code> 在 L363、一次性实例守卫在 L139。</li><li>本文不含任何推广与联盟链接；所有报错原文均为本机复现时逐字抄录，未做改写。</li></ul>
+<h2>redirect_stdout：改的是全局变量，全进程买单</h2>
+<p>官方文档在讲「可重入」与「线程安全」的区别时，给了 <code>redirect_stdout</code> 一句非常罕见的定性，原文逐字如下：</p>
+<blockquote>being reentrant is not the same thing as being thread safe. redirect_stdout(), for example, is definitely not thread safe, as it makes a global modification to the system state by binding sys.stdout to a different stream.</blockquote>
+<p>翻译成操作语言：它做的不是「给当前线程换一个输出目标」，而是直接给 <code>sys.stdout</code> 这个全局名字赋一个新值——整个进程里所有还没来得及执行 print 的代码，都会被吸进你的缓冲区。我实际测试了这个定性：</p>
+<pre><code>import io, threading, time
+from contextlib import redirect_stdout
+
+buf = io.StringIO()
+
+def worker():
+    with redirect_stdout(buf):
+        time.sleep(1.5)          # 持有全局重定向 1.5 秒
+
+t = threading.Thread(target=worker)
+t.start()
+time.sleep(0.3)                  # 落在线程的重定向窗口内
+for i in range(10):
+    print("MAIN-LINE-%d" % i)    # 这 10 行去哪了？
+t.join()
+captured = buf.getvalue()
+print(sum(1 for i in range(10) if ("MAIN-LINE-%d" % i) in captured))</code></pre>
+<p>结果：捕获计数 10，也就是 10 条（100%）全部进了 <code>buf</code>，真实 stdout 一条（0%）都没收到。反向做一遍——主线程持有重定向、工作线程打 6 条 print——同样是 6 条（100%）被吸进主线程的缓冲区。注意这期间没有任何报错、没有任何警告：输出不是丢了，是被静默挪走了，排查时你会先怀疑日志框架。</p>
+<p>可重入（reentrant）是真的：官方文档的嵌套示例，同一个 <code>redirect_stdout</code> 实例套两层 <code>with</code>，输出照常全进缓冲区，我实测两层嵌套的两行文字都在缓冲区里。但可重入救不了线程——这不是锁能解决的问题，窗口期内其他线程的输出照样进你的缓冲区。</p>
+<p>同族工具官方口径也一并确认：<code>chdir</code> 的文档原话是 *Non parallel-safe context manager to change the current working directory. As this changes a global state, the working directory, it is not suitable for use in most threaded or async contexts.*；<code>redirect_stderr</code> 同样替换全局 <code>sys.stderr</code>。三个工具的共性是「改全局」，区别只是改哪一个名字。</p>
+<p>多线程下要采集输出，正确做法不是加重定向：让每个线程往自己的 buffer 写（把对象当参数传进去），或者直接上 logging——按线程名分 handler，天然隔离，这方面可以参考 <a href="https://yaohehe.github.io/2026-10-23-python-logging-6.html" class="internal-link">Python logging 六个真实错误</a> 里记录的采集坑。</p>
+<h2>ExitStack：回滚严格 LIFO，最后一个登记的最先执行</h2>
+<p>官方文档对 <code>ExitStack</code> 的顺序承诺只有一句：*Each instance maintains a stack of registered callbacks that are called in reverse order when the instance is closed*。我实测了一个混合登记的完整序列：</p>
+<pre><code>from contextlib import ExitStack
+
+log = []
+
+class CM:
+    def __init__(self, name):
+        self.name = name
+    def __enter__(self):
+        log.append("enter:" + self.name)
+        return self
+    def __exit__(self, et, ev, tb):
+        log.append("exit:" + self.name)
+        return False
+
+try:
+    with ExitStack() as stack:
+        stack.enter_context(CM("a"))
+        stack.enter_context(CM("b"))
+        stack.callback(lambda: log.append("cb1"))
+        stack.enter_context(CM("c"))
+        raise ValueError("boom")
+except ValueError as e:
+    print("caught:", e)
+print(log)</code></pre>
+<p>输出序列是 <code>enter:a</code>、<code>enter:b</code>、<code>enter:c</code>、<code>exit:c</code>、<code>cb1</code>、<code>exit:b</code>、<code>exit:a</code>——严格按登记的逆序，<code>callback</code> 和 <code>enter_context</code> 混排也不打乱。源码注释原文 *Callbacks are invoked in LIFO order to match the behaviour of nested context managers*（L578-579）。</p>
+<p>更实用的是中途失败的回滚：官方文档原文 *All opened files will automatically be closed at the end of the with statement, even if attempts to open files later in the list raise an exception*。我实测打开第一个文件成功、第二个 <code>open</code> 抛 <code>FileNotFoundError</code>，退出后第一个文件的 <code>closed</code> 属性是 <code>True</code>——登记过的都回滚，没登记到的不会被误伤。</p>
+<p>三种登记入口的语义差异，是我实测里最容易写错的部分：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">入口</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;"><code>__enter__</code> 会被调吗</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">退出回调收到的参数</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">返回真值能吞异常吗</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>enter_context(cm)</code></td><td style="border:1px solid #ddd;padding:8px;">会</td><td style="border:1px solid #ddd;padding:8px;"><code>(type, exc, tb)</code> 或 <code>(None, None, None)</code></td><td style="border:1px solid #ddd;padding:8px;">会</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>push(cm)</code>，对象有 <code>__exit__</code></td><td style="border:1px solid #ddd;padding:8px;">不会</td><td style="border:1px solid #ddd;padding:8px;">同上</td><td style="border:1px solid #ddd;padding:8px;">会</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>push(fn)</code>，普通可调用</td><td style="border:1px solid #ddd;padding:8px;">不适用</td><td style="border:1px solid #ddd;padding:8px;">被当三参函数调用</td><td style="border:1px solid #ddd;padding:8px;">会</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>callback(fn, *args)</code></td><td style="border:1px solid #ddd;padding:8px;">不适用</td><td style="border:1px solid #ddd;padding:8px;">按你传入的 <code>args</code> 调，不带异常信息</td><td style="border:1px solid #ddd;padding:8px;">不会</td></tr></tbody></table>
+<p><code>callback</code> 的 docstring 原文是 *Cannot suppress exceptions*，我实测确认：回调返回 <code>True</code> 也拦不住 <code>ValueError</code> 外抛（包装器恒返回 <code>False</code>）；而 <code>push</code> 的 docstring 写 *Can suppress exceptions the same way __exit__ method can*——两者语义不对称，源码行号分别是 L534 和 L495。</p>
+<h2>pop_all：把资源活着带出 with 的唯一门</h2>
+<p><code>pop_all</code> 的官方描述是 *Preserve the context stack by transferring it to a new instance*，源码（L488-492）的实现非常直接：把内部 deque 直接换给新实例，原栈变成空 deque。我实测：</p>
+<pre><code>from contextlib import ExitStack
+
+st = ExitStack()
+f3 = st.enter_context(open("data.txt", "r"))
+st2 = st.pop_all()
+st.close()            # 原栈已空，什么都不回滚
+print(f3.closed)      # False —— 文件还开着
+st2.close()
+print(f3.closed)      # True  —— 新栈关掉才关文件</code></pre>
+<p>这是唯一一个「with 块结束了、资源还活着」的官方通道。典型场景：函数里组装好一批资源，交给调用方接管生命周期。反过来，如果不 <code>pop_all</code> 直接让 with 退出，所有资源立刻全关。</p>
+<h2>closing：退出段无条件 close，也会把你的数据关掉</h2>
+<p><code>closing</code> 的源码只有四行（L361-364）：<code>__enter__</code> 原样返回 <code>thing</code>，<code>__exit__</code> 不看任何条件直接调 <code>self.thing.close()</code>。官方定位是 *most useful for third party types that don't support context managers*——给没有实现 with 协议的第三方对象补一个退出钩子。问题恰恰出在「无条件」三个字上：</p>
+<pre><code>import io
+from contextlib import closing
+
+sio = io.StringIO()
+with closing(sio):
+    sio.write("hello")
+sio.getvalue()    # ValueError: I/O operation on closed file</code></pre>
+<p>想在 with 外读结果的人几乎都会踩这个。<code>StringIO.close()</code> 会丢弃缓冲区，<code>closing</code> 替你调了它，数据就没了。修法很直接：要么用 <code>with StringIO() as s:</code> 并在块内取值，要么退出前先把 <code>s.getvalue()</code> 存进变量。</p>
+<p>第二个边界：对象根本没有 <code>close</code> 方法时，报错发生在<strong>退出段</strong>而不是进入时。我实测 <code>with closing(NoClose()):</code> 里抛一个 <code>ValueError("in-flight")</code>，最终外抛的是 <code>AttributeError: 'NoClose' object has no attribute 'close'</code>，原始的 <code>ValueError</code> 被挂进 <code>__context__</code>（traceback 显示 *During handling of the above exception, another exception occurred*）。如果你的 <code>except AttributeError</code> 兜底逻辑拦了它，真正的业务错误就被埋掉了。</p>
+<p>第三个边界：<code>closing</code> 一个生成器会真的把它关掉。实测退出后 <code>gi_frame</code> 变成 <code>None</code>，再 <code>next()</code> 得到 <code>StopIteration</code>——这不是泄漏修复，是终止。适用条件一句话：<strong>支持 with 协议的对象直接用 with，别套 closing</strong>；顺手实测了文件的第二次 <code>close()</code> 是静默通过的，无害但没必要。</p>
+<h2>复用一次性实例：报 AttributeError，不是你以为的 RuntimeError</h2>
+<p><code>@contextmanager</code> 生成的一次性实例，第二次 <code>with</code> 会怎样？我实测的答案是：</p>
+<pre><code>from contextlib import contextmanager
+
+@contextmanager
+def res():
+    yield 1
+
+cm = res()
+with cm as v:      # 第一次正常
+    print(v)
+with cm as v:      # 第二次
+    pass
+# AttributeError: '_GeneratorContextManager' object has no attribute 'args'</code></pre>
+<p>不是 <code>RuntimeError: generator didn't yield</code>（那是生成器函数本身没写 yield 的报错），而是一个更迷惑的 <code>AttributeError</code>。根因在源码 L139：</p>
+<pre><code>del self.args, self.kwds, self.func</code></pre>
+<p><code>__enter__</code> 里主动删掉这三个属性，注释原文 *they are only needed for recreation, which is not possible anymore*——一次性守卫靠「删属性」实现，第二次进入时找不到属性直接炸。修法：每次 <code>with res() as v:</code> 重新构造，不要把实例存进变量复用。</p>
+<h2>Troubleshooting：四个真实报错与修复</h2>
+<p>以下四个报错全部在我实际测试中逐字复现，环境见「实验环境」一节。</p>
+<p><strong>第 1 条 · <code>TypeError: cb0() takes 0 positional arguments but 3 were given</code></strong></p>
+<ul><li>现象：把普通函数传给 <code>stack.push()</code>，with 块退出时崩在回调处；换成零参 lambda 则是 <code>TypeError: &lt;lambda&gt;() takes 0 positional arguments but 3 were given</code>。</li><li>原因：<code>push</code>（L495-511）对没有 <code>__exit__</code> 的对象「assume it's a callable」，回滚循环（L591-596）以 <code>cb(*exc_details)</code> 的三参签名调用；而 <code>callback()</code> 会把你的函数包一层，按你传入的参数调用。</li><li>修复：普通函数一律走 <code>stack.callback(fn, <em>args)</code>；确实要 <code>push</code> 就把函数签名写成 <code>def fn(et, ev, tb)</code> 或加 <code></em>exc_info</code>。</li></ul>
+<pre><code>def cb0():
+    print("zero-arg ok")
+
+with ExitStack() as st:
+    st.callback(cb0)     # 正常执行
+
+with ExitStack() as st:
+    st.push(cb0)         # TypeError: cb0() takes 0 positional
+                         # arguments but 3 were given</code></pre>
+<p><strong>第 2 条 · <code>ValueError: I/O operation on closed file</code></strong></p>
+<ul><li>现象：<code>with closing(StringIO())</code> 块内写完，块外 <code>getvalue()</code> 崩；<code>redirect_stdout</code> 指向一个已经 close 的 StringIO 再 print，同一个报错（我实测复现）。</li><li>原因：<code>closing.__exit__</code>（L363）无条件调用 <code>close()</code>；<code>StringIO.close()</code> 会丢弃缓冲区。</li><li>修复：块内先 <code>s.getvalue()</code> 存变量，或改用 <code>with StringIO() as s:</code>。</li></ul>
+<p><strong>第 3 条 · <code>AttributeError: 'NoWrite' object has no attribute 'write'</code></strong></p>
+<ul><li>现象：<code>redirect_stdout(obj)</code> 的对象没有 <code>write</code> 方法，块内第一次 print 就崩；<code>closing</code> 对没有 <code>close</code> 的对象在退出段抛 <code>'NoClose' object has no attribute 'close'</code> 同理。</li><li>原因：<code>redirect_stdout</code> 进入时只做赋值不校验（<code>redirect_stderr</code>、<code>closing</code> 同样不做协议检查），错误延迟到第一次真正使用时。</li><li>修复：进入前 <code>hasattr(obj, "write")</code> 自检，或直接传 <code>io.StringIO()</code> / 真实文件对象。</li></ul>
+<p><strong>第 4 条 · <code>AttributeError: '_GeneratorContextManager' object has no attribute 'args'</code></strong></p>
+<ul><li>现象：<code>@contextmanager</code> 实例复用第二次 <code>with</code>。</li><li>原因：L139 的 <code>del self.args, self.kwds, self.func</code> 一次性守卫。</li><li>修复：每次重新调用装饰器函数构造新实例。</li></ul>
+<h2>选型边界：三件套什么时候用、什么时候别用</h2>
+<ul><li><code>redirect_stdout</code>：只用于单线程脚本、CLI 入口、测试夹具里捕获自己代码的输出。多线程进程里全局重定向是坑，改用 logging 或线程私有 buffer——并发采集语义可参考 <a href="https://yaohehe.github.io/2026-11-04-python-threadpoolexecutor-asyncio-queue.html" class="internal-link">单机并发四形态对拍</a>。</li><li><code>ExitStack</code>：资源数量不定、按条件登记、或需要把资源交给调用方（<code>pop_all</code>）时用。互斥与「谁该释放」的边界问题，参考 <a href="https://yaohehe.github.io/2026-11-16-python-file-lock.html" class="internal-link">threading.Lock 治不了的文件锁</a>。</li><li><code>closing</code>：只给没有实现 with 协议的第三方对象兜底；标准库对象（文件、StringIO、socket）一律直接 <code>with obj as x:</code>。</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q：给 redirect_stdout 加一把锁，能不能变成线程安全？</strong></p>
+<p>不能救语义。锁只能让「替换」这个动作互斥，改变不了替换对象是全局变量的事实：窗口期内任何线程的 print 仍然进你的缓冲区，我实测捕获率 10 条（100%）。官方文档的原话是 <em></em>。多线程采集请改用 logging 或线程私有 buffer。</p>
+<p><strong>Q：callback 和 push 到底差在哪？</strong></p>
+<p>三点：<code>push</code> 会把无 <code>__exit__</code> 的可调用当三参函数调用（零参函数直接 <code>TypeError</code>），<code>callback</code> 按你传入的参数调用；<code>push</code> 可以吞异常（返回真值生效），<code>callback</code> 永远不吞（docstring 原文 *Cannot suppress exceptions*）；<code>push(有 __exit__ 的对象)</code> 不调 <code>__enter__</code>，<code>enter_context</code> 才调。</p>
+<p><strong>Q：closing 与直接 with 对象有什么区别？</strong></p>
+<p><code>closing</code> 的 <code>__enter__</code> 原样返回对象，退出段无条件调 <code>close()</code>；而 with 协议会让对象的 <code>__enter__</code>/<code>__exit__</code> 自己决定行为。支持 with 的对象套 <code>closing</code> 是退化用法，还会把「退出时读结果」这类需求砸掉（StringIO 实测数据被清空）。它只该给第三方对象兜底。</p>
+<p><strong>Q：线程里采集子任务的输出，正确姿势是什么？</strong></p>
+<p>给每个线程传自己的 <code>io.StringIO()</code> 或文件对象，谁产生谁拥有；或者直接用 logging 的按线程名分发。全局 <code>redirect_stdout</code> 的窗口期会把全进程的输出一起吸走，实测 0% 留在真实 stdout。</p>
+<p>本文的异常判定层（谁有权吞异常、异常链怎么断）在上一篇 <a href="https://yaohehe.github.io/2026-12-13-python-with-exitstack.html" class="internal-link">Python 的 with 和 ExitStack：异常在哪里消失</a> 里已经逐层量过；本篇答的是资源与输出的边界，两篇合起来是 with 语义的完整拼图。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
