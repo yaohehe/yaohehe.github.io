@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python 配置解析踩坑：tomllib 与 configparser 的 12 处静默改写 - TechPassive</title>
+  <meta name="description" content="在 Windows 11 与 CPython 3.13.14 上实测 tomllib 与 configparser：一个严格只读、拒绝猜测，一个静默小写化键名、继承 DEFAULT、吞掉行内注释、把 yes 变成 True、给不存在的文件返回空字典。12 个真实报错原文与修复写法，全部可复制、可复现，逐条附源码。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>配置解析层：tomllib 严格只读，configparser 静默补全</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">配置解析</span><span class="tag">Toml</span>
+  </div>
+  <div class="content">
+    <p>写一个读取配置的小工具，很容易以为「配置文件写进去什么，Python 读出来就是什么」。上一轮我在 <a href="https://yaohehe.github.io/2026-11-16-yaml-safe_load.html" class="internal-link">YAML 解析层的类型归属</a> 里量过一次「同一个字面量，不同加载器给出不同类型」；这一篇换到 Python 标准库里最常同时出现的两个配置模块——<code>tomllib</code>（读 TOML，3.11 起内建）和 <code>configparser</code>（读 INI）。它们走的是两条相反的路：<code>tomllib</code> 严格到「多写一个键就报错」，<code>configparser</code> 宽容到「键名悄悄改小写、默认值自动继承、布尔值替你猜」。我用 CPython 3.13.14 在 Windows 11 10.0.26300 上跑了两组脚本，把每个分歧都用真实报错和读回值钉死。全部数据来自本机实测，没有引入任何第三方库。</p>
+<p><strong>TL;DR</strong>：<code>tomllib</code> 只读、拒绝猜测——<code>load()</code> 必须用二进制模式打开，重复键直接抛 <code>TOMLDecodeError</code>，且没有任何 <code>dump()</code> / <code>dumps()</code>；<code>configparser</code> 则静默改写——键名默认全转小写，<code>DEFAULT</code> 段的值被每段继承且优先级高于 fallback，<code>getboolean()</code> 把 <code>yes/on/true/1</code> 都当真，行内注释默认不剥离，<code>read()</code> 对不存在的文件返回空列表而不报错。12 个真实报错与修复写法全部列在下面，逐条可复制复现。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="一个配置值从文件到 Python 经过的检查点" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft30941104grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ft30941104grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">一个配置值从文件到 Python 经过的检查点</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">tomllib 分支：load 要求二进制文件对象</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">tomllib 分支：逐字段做类型映射，整数仍是整数</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">tomllib 分支：遇重复键或未闭合结构直接抛 TOMLDecodeError</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">configparser 分支：read 逐个尝试文件，打不开就跳过</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">configparser 分支：键名过 optionxform 转小写，DEFAULT 值注入每段</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">configparser 分支：取值时做插值与布尔或整数转换，静默或抛错</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>一个配置值从文件到 Python 经过的检查点 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#CB171E" role="img" aria-label="Yaml" style="flex:none;"><path d="m0 .97 4.111 6.453v4.09h2.638v-4.09L11.053.969H8.214L5.58 5.125 2.965.969Zm12.093.024-4.47 10.544h2.114l.97-2.345h4.775l.804 2.345h2.26L14.255.994Zm1.133 2.225 1.463 3.87h-3.096zm3.06 9.475v10.29H24v-2.199h-5.454v-8.091zm-12.175.002v10.335h2.217v-7.129l2.32 4.792h1.746l2.4-4.96v7.295h2.127V12.696h-2.904L9.44 17.37l-2.455-4.674Z"/></svg><span>Yaml</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>实验环境与取证边界</h2>
+<ul><li>解释器：CPython 3.13.14（64 位，MSC v.1944，<code>sys.version</code> 首行 <code>3.13.14 (main, Jun 11 2026, 04:04:46)</code>）。两个模块都是标准库：<code>tomllib</code> 源码在 <code>Lib/tomllib</code>，<code>configparser</code> 源码在 <code>Lib/configparser.py</code>，无需安装。</li><li>官方文档口径（2026-12-18 抓取）：<code>docs.python.org/3.13/library/tomllib.html</code>（页面标注 3.13.18 版文档）与 <code>docs.python.org/3.13/library/configparser.html</code>。下文引号里的英文均为逐字原文；报错原文来自本机实跑，两者出处分别标注。</li><li>一条版本边界先说清：官方文档页面顶部写的是 <strong>3.13.18</strong>，而本机解释器是 <strong>3.13.14</strong>。本文所有「实测」结论只对 3.13.14 负责；引用文档行为处会注明是文档原文。</li><li>与同系列文章的划界：11-16 的 YAML 篇答的是「一个字面量被加载成什么类型」，11-19 的 <a href="https://yaohehe.github.io/2026-11-19-pip-install.html" class="internal-link">pip 安装后仍跑旧代码</a> 答的是「构建产物里装了什么」，本篇答的是「<strong>同一个配置意图，两个解析器各自补了什么、改了什么、又在哪里直接拒绝</strong>」。</li><li>本文不含任何推广与联盟链接；报错原文均为本机逐字抄录，英文随版本变化，判断时以异常类名和关键短语为准。</li></ul>
+<h2>根本分歧：一个带类型，一个全是字符串</h2>
+<p>两个模块最深的差异不是 API 名字，而是「值有没有类型」。<code>tomllib</code> 按 TOML 1.0.0 的类型表把文本转成 Python 对象；<code>configparser</code> 从设计上把一切读成 <code>str</code>，要类型就得自己调 <code>getint()</code> / <code>getfloat()</code> / <code>getboolean()</code>。</p>
+<p>我用同一份配置各读一遍，本机结果如下（A1、C1 组实测）：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">TOML 写法</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">tomllib 读回</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Python 类型</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">INI 写法</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">configparser 读回</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>i = 1_000</code></td><td style="border:1px solid #ddd;padding:8px;"><code>1000</code></td><td style="border:1px solid #ddd;padding:8px;"><code>int</code></td><td style="border:1px solid #ddd;padding:8px;"><code>i = 42</code></td><td style="border:1px solid #ddd;padding:8px;"><code>'42'</code>（str）</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>h = 0xDEAD_BEEF</code></td><td style="border:1px solid #ddd;padding:8px;"><code>3735928559</code></td><td style="border:1px solid #ddd;padding:8px;"><code>int</code></td><td style="border:1px solid #ddd;padding:8px;"><code>f = 3.14</code></td><td style="border:1px solid #ddd;padding:8px;"><code>'3.14'</code>（str）</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>o = 0o755</code></td><td style="border:1px solid #ddd;padding:8px;"><code>493</code></td><td style="border:1px solid #ddd;padding:8px;"><code>int</code></td><td style="border:1px solid #ddd;padding:8px;"><code>flag = true</code></td><td style="border:1px solid #ddd;padding:8px;"><code>'true'</code>（str）</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>b = 0b1010</code></td><td style="border:1px solid #ddd;padding:8px;"><code>10</code></td><td style="border:1px solid #ddd;padding:8px;"><code>int</code></td><td style="border:1px solid #ddd;padding:8px;">—</td><td style="border:1px solid #ddd;padding:8px;">—</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>f = 1e3</code></td><td style="border:1px solid #ddd;padding:8px;"><code>1000.0</code></td><td style="border:1px solid #ddd;padding:8px;"><code>float</code></td><td style="border:1px solid #ddd;padding:8px;"><code>getfloat()</code></td><td style="border:1px solid #ddd;padding:8px;"><code>3.14</code>（float）</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>inf</code> / <code>nan</code></td><td style="border:1px solid #ddd;padding:8px;"><code>inf</code> / <code>nan</code></td><td style="border:1px solid #ddd;padding:8px;"><code>float</code></td><td style="border:1px solid #ddd;padding:8px;">—</td><td style="border:1px solid #ddd;padding:8px;">—</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>flag = true</code></td><td style="border:1px solid #ddd;padding:8px;"><code>True</code></td><td style="border:1px solid #ddd;padding:8px;"><code>bool</code></td><td style="border:1px solid #ddd;padding:8px;"><code>getboolean()</code></td><td style="border:1px solid #ddd;padding:8px;"><code>True</code>（bool）</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>d = 1979-05-27</code></td><td style="border:1px solid #ddd;padding:8px;"><code>date(1979,5,27)</code></td><td style="border:1px solid #ddd;padding:8px;"><code>date</code></td><td style="border:1px solid #ddd;padding:8px;">—</td><td style="border:1px solid #ddd;padding:8px;">—</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>dt = 1979-05-27T07:32:00Z</code></td><td style="border:1px solid #ddd;padding:8px;"><code>datetime(..., tzinfo=utc)</code></td><td style="border:1px solid #ddd;padding:8px;"><code>datetime</code></td><td style="border:1px solid #ddd;padding:8px;">—</td><td style="border:1px solid #ddd;padding:8px;">—</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>lt = 07:32:00</code></td><td style="border:1px solid #ddd;padding:8px;"><code>time(7,32)</code></td><td style="border:1px solid #ddd;padding:8px;"><code>time</code></td><td style="border:1px solid #ddd;padding:8px;">—</td><td style="border:1px solid #ddd;padding:8px;">—</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>arr = [1,2,3]</code></td><td style="border:1px solid #ddd;padding:8px;"><code>[1,2,3]</code></td><td style="border:1px solid #ddd;padding:8px;"><code>list</code></td><td style="border:1px solid #ddd;padding:8px;">—</td><td style="border:1px solid #ddd;padding:8px;">—</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>inline = { x=1, y="z" }</code></td><td style="border:1px solid #ddd;padding:8px;"><code>{'x':1,'y':'z'}</code></td><td style="border:1px solid #ddd;padding:8px;"><code>dict</code></td><td style="border:1px solid #ddd;padding:8px;">—</td><td style="border:1px solid #ddd;padding:8px;">—</td></tr></tbody></table>
+<p>关键结论：<code>tomllib</code> 里 <code>1_000</code>、<code>0xDEAD_BEEF</code>、<code>0o755</code>、<code>0b1010</code> 全部就是整数，日期时间直接变成 <code>datetime</code> 家族对象，不需要任何转换；<code>configparser</code> 里 <code>42</code>、<code>3.14</code>、<code>true</code> 全是字符串，不转换就拿去比较或运算，最容易埋 bug。要类型就必须显式调用 <code>getint()</code> / <code>getfloat()</code>，文档把这称作 convenience method，不是默认行为。</p>
+<h2>tomllib 的四处严格：它宁可报错也不猜</h2>
+<h3>报错一：`load()` 用文本模式打开</h3>
+<p>现象：把一个用 <code>open(path, "r")</code> 打开的文件对象交给 <code>tomllib.load()</code>，本机原文：</p>
+<pre><code>TypeError: File must be opened in binary mode, e.g. use `open('foo.toml', 'rb')`</code></pre>
+<p>原因：文档原文 *The first argument should be a readable and binary file object*——TOML 的字节级解码在模块内部完成，它不接受已经按文本解码过的流。修复：改成 <code>rb</code>，同一文件立刻读回 <code>{'x': 1}</code>：</p>
+<pre><code>import tomllib
+with open("pyproject.toml", "rb") as f:
+    data = tomllib.load(f)</code></pre>
+<h3>报错二：重复键直接抛 TOMLDecodeError</h3>
+<p>现象：<code>tomllib.loads("a = 1\na = 2\n")</code> 本机原文：</p>
+<pre><code>TOMLDecodeError: Cannot overwrite a value (at line 2, column 6)</code></pre>
+<p>原因：TOML 1.0.0 不允许同一张表里重复定义键，文档原文 *A TOMLDecodeError will be raised on an invalid TOML document*，<code>TOMLDecodeError</code> 是 <code>ValueError</code> 的子类（本机 <code>issubclass(tomllib.TOMLDecodeError, ValueError)</code> 返回 <code>True</code>）。另一个同类错误是未闭合数组：<code>tomllib.loads("arr = [1, 2\n")</code> 抛 <code>TOMLDecodeError: Unclosed array (at end of document)</code>。修复：捕获 <code>ValueError</code> 即可同时兜住这类结构错误，并在编辑器里用 TOML 语法检查器提前发现重复键。</p>
+<h3>报错三：`parse_float` 返回容器会被拒</h3>
+<p>现象：想用 <code>Decimal</code> 解析浮点是允许的，本机 <code>tomllib.loads("x = 1.15", parse_float=Decimal)["x"]</code> 得到 <code>Decimal('1.15')</code>。但如果回调返回 <code>dict</code> 或 <code>list</code>，本机原文：</p>
+<pre><code>ValueError: parse_float must not return dicts or lists</code></pre>
+<p>原因：文档原文 *The callable must not return a dict or a list, else a ValueError is raised*。修复：回调只返回标量类型（<code>Decimal</code>、<code>float</code> 的子类等）。</p>
+<h3>报错四：它根本没有写接口</h3>
+<p>现象：<code>hasattr(tomllib, "dump")</code> 与 <code>hasattr(tomllib, "dumps")</code> 本机都返回 <code>False</code>。原因：文档开头写明 *This module does not support writing TOML*。修复：要写就用文档推荐的 <code>tomli-w</code>，要在编辑时保留注释和格式就用 <code>tomlkit</code>；别在代码里找不存在的 <code>tomllib.dumps()</code>。</p>
+<h2>configparser 的六处静默改写</h2>
+<p>与 <code>tomllib</code> 的「拒绝」相反，<code>configparser</code> 的坑几乎都不报错——这正是它更难查的地方。</p>
+<h3>改写一：键名默认全转小写</h3>
+<p>本机实测：<code>[Server]</code> 下的 <code>HostName = example.com</code>、<code>PORT = 443</code>，读回 <code>cfg.options("Server")</code> 是 <code>['hostname', 'port']</code>。但访问时大小写不敏感：<code>cfg.get("Server", "HOSTNAME")</code> 照样返回 <code>example.com</code>，<code>"HostName" in cfg["Server"]</code> 与 <code>"hostname" in cfg["Server"]</code> 都为 <code>True</code>。文档原文：<em>keys in sections are case-insensitive and stored in lowercase</em>，机制是 <code>optionxform()</code>，<em>The default converts the name to lowercase</em>。这意味着写出配置文件时所有键也会变成小写。修复：需要区分大小写时设 <code>cfg.optionxform = str</code>，本机实测读回变成 <code>['HostName']</code>。这条也解释了为什么很多程序读了配置却「像是没读到」——你找的是 <code>HostName</code>，内部存的却是 <code>hostname</code>。和 11-18 的 <a href="https://yaohehe.github.io/2026-11-18-python-argparse.html" class="internal-link">argparse 参数解析静默分歧</a> 放在一起看会更清楚：命令行参数和配置值都可能被「你可能没写的那一层」悄悄补上。</p>
+<h3>改写二：DEFAULT 段被每段继承，且优先于 fallback</h3>
+<p>本机实测：<code>[DEFAULT]</code> 里写 <code>Timeout = 30</code>、<code>Retries = 3</code>，<code>[Web]</code> 只写 <code>Host = a.example</code>，那么 <code>cfg.options("Web")</code> 返回的却是个数更多的列表（含 <code>host</code>、<code>timeout</code>、<code>retries</code>），<code>cfg.get("Web", "Timeout")</code> 返回 <code>30</code>——明明 <code>[Web]</code> 里没写这一行。若 <code>[DB]</code> 自己写了 <code>Retries = 9</code>，则 <code>cfg.get("DB", "Retries")</code> 返回 <code>9</code>（本段覆盖默认）。更隐蔽的是 <code>cfg.get("Web", "Timeout", fallback=999)</code> 仍返回 <code>30</code>，文档原文 *default values have precedence over fallback values*——你以为 fallback 会兜底，其实 DEFAULT 先命中了。</p>
+<p>删除也反直觉：<code>del cfg["Web"]["Timeout"]</code> 抛 <code>KeyError: "'Timeout'"</code>，因为文档原文 *default values cannot be deleted from the section (because technically they are not there)*。</p>
+<h3>改写三：布尔值替你猜，还会吞空白</h3>
+<p><code>getboolean()</code> 接受的真值是 <code>1/yes/true/on</code>，假值是 <code>0/no/false/off</code>，大小写不敏感——本机逐条验证：<code>1/yes/true/on/YES/True</code> 全部 <code>True</code>，<code>0/no/false/off</code> 全部 <code>False</code>。非法值抛 <code>ValueError: Not a boolean: maybe</code>，文档示例给的是 <code>ValueError: Not a boolean: nope</code>。</p>
+<p>反事实阴阳样本更值得记：我特意喂了七个阴性值，<code>''</code>（空串）、<code>'2'</code>、<code>'enabled'</code>、<code>'None'</code>、<code>'0.0'</code> 都如预期抛错；但 <code>'  yes  '</code> 和 <code>'TRUE '</code>（带前后空白）<strong>没有抛错，都返回了 <code>True</code></strong>。也就是说 <code>getboolean()</code> 会先剥掉两端空白再判断——你写进配置的值和它实际判定的值不是同一个字符串。如果你的配置校验依赖「非法布尔必须报错」，那带空格的合法值会静默通过，这属于需要自己 <code>strip()</code> 后再校验的场景。</p>
+<h3>改写四：百分号插值，转义和缺键是两种错</h3>
+<p><code>ConfigParser</code> 默认启用 <code>BasicInterpolation</code>，用 <code>%(name)s</code> 引用同段或 DEFAULT 的值。本机实测：<code>home: /Users</code>、<code>dir: %(home)s/app</code> 读回 <code>dir</code> 是 <code>/Users/app</code>；要写字面百分号必须双写，<code>pct: 80%%</code> 读回 <code>80%</code>，但 <code>get(..., raw=True)</code> 读回原始 <code>80%%</code>。</p>
+<p>这里有两种真实报错，原文如下：</p>
+<pre><code>InterpolationMissingOptionError: Bad value substitution: option 'missing' in section 'Paths' contains an interpolation key 'nope' which is not a valid option name. Raw value: '%(nope)s'
+InterpolationSyntaxError: '%' must be followed by '%' or '(', found: '% done'</code></pre>
+<p>第二种还有个时机坑：<code>cfg.set("Paths", "badsyntax", "100% done")</code> 在 <strong>set 阶段</strong> 就抛 <code>ValueError: invalid interpolation syntax in '100% done' at position 3</code>，而用 <code>read_string()</code> 读进来的 <code>100% done</code> 要到 <strong>get 阶段</strong> 才抛 <code>InterpolationSyntaxError</code>。同一个坏值，进入路径不同、报错类型和时机都不同。修复：路径里的百分号一律写成 <code>%%</code>；不需要插值时用 <code>ConfigParser(interpolation=None)</code> 或 <code>RawConfigParser</code>（文档原文 *It has interpolation disabled by default*）。</p>
+<h3>改写五：行内注释默认不剥离，read 对缺文件静默</h3>
+<p>本机实测：<code>key = value  # trailing comment</code> 读回的是 <code>'value  # trailing comment'</code>——井号后的内容被当成值的一部分；分号同理，<code>semi = x ; inline</code> 读回 <code>'x ; inline'</code>。文档默认 <code>inline_comment_prefixes=None</code>，也就是说<strong>只有独占一行的注释才被忽略</strong>。修复：构造时传 <code>ConfigParser(inline_comment_prefixes=("#", ";"))</code>，本机实测两个值分别变成 <code>'value'</code> 和 <code>'x'</code>。</p>
+<p>另一处静默更危险：<code>cfg.read(["tmp/definitely_missing.ini"])</code> 本机返回 <code>[]</code>，<code>cfg.sections()</code> 是空的，全程不报错。文档原文 *If a file named in filenames cannot be opened, that file will be ignored*；设计意图是让你按顺序试多个候选路径。但如果你把唯一的主配置文件路径写错，程序会拿着空配置继续跑。修复：主配置用 <code>read_file(open(path, encoding="utf-8"))</code> 打开——本机对不存在的文件这样做会抛 <code>FileNotFoundError: [Errno 2] No such file or directory: ...</code>；可选配置再用 <code>read()</code> 叠加。</p>
+<h3>改写六：strict 下的重复段与重复键</h3>
+<p>默认 <code>strict=True</code>。本机实测：同一份字符串里出现两次 <code>[S]</code>，抛</p>
+<pre><code>DuplicateSectionError: While reading from '&lt;string&gt;' [line  3]: section 'S' already exists</code></pre>
+<p>同一个段里 <code>a = 1</code> 后又 <code>a = 2</code>，抛</p>
+<pre><code>DuplicateOptionError: While reading from '&lt;string&gt;' [line  3]: option 'a' in section 'S' already exists</code></pre>
+<p>把 <code>strict=False</code> 则后者覆盖前者，本机 <code>cfg.get("S", "a")</code> 返回 <code>'2'</code>，不报错。文档原文 *strict, default value: True*，并建议 *It is recommended to use strict parsers in new applications*。修复：保留默认 <code>strict=True</code>，让重复配置在读取阶段就暴露。</p>
+<h2>Troubleshooting：五个真实报错的定位与修复</h2>
+<p>集中列出最容易搜到的报错，每条都给出现象、根因和可复制的修复动作。</p>
+<p><strong>报错 1 · <code>TypeError: File must be opened in binary mode</code></strong>：<code>tomllib.load()</code> 收到了文本模式文件。根因见文档 *readable and binary file object*。修复：<code>open(path, "rb")</code>。</p>
+<p><strong>报错 2 · <code>TOMLDecodeError: Cannot overwrite a value</code></strong>：TOML 里重复定义键。根因是 TOML 1.0.0 禁止同表重复键。修复：删掉重复的键定义；用 <code>except ValueError</code> 兜底（<code>TOMLDecodeError</code> 是其子类）。</p>
+<p><strong>报错 3 · <code>ValueError: Not a boolean: maybe</code></strong>：<code>getboolean()</code> 收到不在八个真值集合里的字符串。根因是白名单严格、大小写不敏感但不认其它写法。修复：把配置值改成 <code>yes/no/true/false/on/off/1/0</code> 之一；若值可能带空白，先 <code>value.strip()</code> 再判断。</p>
+<p><strong>报错 4 · <code>InterpolationSyntaxError: '%' must be followed by '%' or '('</code></strong>：值里出现了单个 <code>%</code>。根因是默认插值把 <code>%</code> 当特殊字符。修复：字面百分号写 <code>%%</code>；或 <code>ConfigParser(interpolation=None)</code> 关闭插值。<code>set()</code> 阶段还会先抛 <code>ValueError: invalid interpolation syntax in ... at position 3</code>，按出现位置数百分号即可定位。</p>
+<p><strong>报错 5 · 没抛错但配置却是空的</strong>：用了 <code>read()</code> 且路径拼错。根因是 <code>read()</code> 静默跳过打不开的文件并返回成功列表的空子集。修复：主配置改用 <code>read_file(open(path, encoding="utf-8"))</code>，让缺文件立刻抛 <code>FileNotFoundError</code>。</p>
+<p>补充两个「查不到错但值不对」的排查入口：键找不到却像是找到了——先打印 <code>cfg.options(section)</code>，看键是不是被转成了小写；默认值莫名出现——先确认该键是不是写在 <code>[DEFAULT]</code> 里，它被每段继承且优先于 fallback。</p>
+<h2>怎么选：一条决策清单</h2>
+<ul><li>配置文件是<strong>你要写的</strong>、带类型（日期、数组、内联表）、要求严格——选 <code>tomllib</code>。它只读，写侧配 <code>tomli-w</code> 或 <code>tomlkit</code>。</li><li>配置是<strong>历史遗留的 INI</strong>、需要和旧工具兼容——选 <code>configparser</code>，但建议默认就设 <code>optionxform = str</code>（若大小写有意义）、<code>inline_comment_prefixes=("#", ";")</code>、<code>strict=True</code>，主配置用 <code>read_file()</code>。</li><li>无论哪个库：<strong>取值时做类型断言</strong>。INI 侧尤其别把 <code>cfg.get()</code> 的字符串直接当数字用，<code>getint()</code> / <code>getfloat()</code> / <code>getboolean()</code> 该调就调。</li><li>解析不可信输入时按文档警示限制体积——<code>tomllib</code> 文档明确提醒恶意 TOML 可能耗尽 CPU 与内存。</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q：<code>configparser</code> 能不能读 TOML，或者反过来？</strong></p>
+<p>不能。<code>configparser</code> 解析的是 INI 的 section/option 结构，<code>tomllib</code> 解析的是 TOML 1.0.0；两者的语法和类型系统互不兼容。要读 TOML 只能用 <code>tomllib</code>（或更早 Python 版本用第三方 <code>tomli</code>）。</p>
+<p><strong>Q：为什么我改了配置文件，程序读到的还是旧值？</strong></p>
+<p>两个常见原因：INI 里键名大小写变了（内部全小写），或值写在 <code>[DEFAULT]</code> 里被每段继承、本段的同名键没覆盖成功。先打印 <code>cfg.options(section)</code> 和 <code>cfg[section].items()</code> 核对实际生效的键值对。</p>
+<p><strong>Q：<code>tomllib</code> 能把解析结果写回文件吗？</strong></p>
+<p>不能，它没有 <code>dump()</code> / <code>dumps()</code>（本机 <code>hasattr</code> 均为 <code>False</code>）。需要写回时用文档推荐的 <code>tomli-w</code>；需要保留注释和排版时用 <code>tomlkit</code>。</p>
+<p><strong>Q：<code>getboolean()</code> 到底认哪些值？</strong></p>
+<p>真值 <code>1/yes/true/on</code>，假值 <code>0/no/false/off</code>，大小写不敏感，且会剥离两端空白。其余值一律抛 <code>ValueError: Not a boolean: &lt;值&gt;</code>。</p>
+<p><strong>Q：strict 模式和宽松模式怎么取舍？</strong></p>
+<p>默认 <code>strict=True</code> 会在重复段/重复键时抛错，文档建议新应用保留。设 <code>strict=False</code> 时后者静默覆盖前者，只适合明确知道要合并多份来源的场景。</p>
+<h2>小结</h2>
+<p><code>tomllib</code> 和 <code>configparser</code> 代表着配置解析的两种哲学：前者用报错换确定性——键重复、格式错、想写回，它都直接拒绝；后者用静默换宽容——键名、默认值、注释、布尔、插值全都在你看不见的地方被改写。真正坑人的不是那些抛出来的异常，而是 <code>configparser</code> 里「读回值是字符串而非数字、<code>yes</code> 变成 <code>True</code>、缺文件返回空字典、<code>DEFAULT</code> 悄悄补值」这类不报错的分歧。把默认值显式化、把类型断言补上、把主配置用 <code>read_file()</code> 读，这三条做到，绝大多数静默改写就都不会流到线上。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
