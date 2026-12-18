@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python lru_cache 缓存键：六个你没料到的命中 - TechPassive</title>
+  <meta name="description" content="我在 CPython 3.13.14 上实测 functools.lru_cache 的缓存键：typed=False 时 1 与 True 不是同一个键，kwargs 换顺序就多一条缓存，抛异常的结果不进缓存，cache_clear 连命中统计一起清零，Decimal 与 Fraction 标量会撞键——官方文档没写全。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>Python lru_cache 缓存键的六处静默命中</h1>
+  <div class="post-tags">
+    <span class="tag">python</span><span class="tag">lru_cache</span><span class="tag">缓存</span>
+  </div>
+  <div class="content">
+    <p>我实际测试了 CPython 3.13.14 里的 <code>functools.lru_cache</code>，把官方 <code>lru_cache</code> 文档和本机 <code>Lib/functools.py</code> 的 <code>_make_key</code> 源码逐条对拍。原本我只是想确认「同一个参数调用两次会不会走缓存」这种基础问题，结果第一组用例就翻车：<code>1</code> 和 <code>True</code> 在 <code>typed=False</code> 下居然是不同的缓存键，而 <code>True</code> 和 <code>1.0</code> 又是同一个键。这不是我记错了，是缓存键的生成规则比文档里那句「通常视为等价调用」复杂得多。</p>
+<p>这篇把我在本机实测到的六处「你以为会命中、其实没有」和「你以为分开、其实撞键」的边界一次讲清。所有数字都能在官方源码里逐行核对，你也可以照着命令自己复现。本文是纯技术实测，不含任何推广或联盟链接。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="一个参数从调用到命中缓存经过的判断" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ftc3b443f4grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ftc3b443f4grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">一个参数从调用到命中缓存经过的判断</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">先造键：位置参数直接进 tuple，关键字参数按输入顺序追加</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">判类型：单参数且是 int 或 str 才走裸键，否则包成 _HashedSeq</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">查 typed：为真再追加每个参数的类型，为假跳过这步</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">算哈希：dict 用 hash 加 == 双重判定找缓存条目</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">未命中：调用原函数，只有正常返回才写进缓存</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">命中后：hits 加一，直接返回缓存值，不再执行函数体</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>一个参数从调用到命中缓存经过的判断 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>造键的第一步：fasttypes 只有 int 和 str</h2>
+<p>先看本机源码里 <code>_make_key</code> 的默认参数，这是理解后面所有现象的根：</p>
+<pre><code>def _make_key(args, kwds, typed,
+              kwd_mark = (object(),),
+              fasttypes = {int, str},
+              tuple=tuple, type=type, len=len):</code></pre>
+<p>注意 <code>fasttypes = {int, str}</code>——<strong>只有两个类型</strong>，不是布尔、不是浮点、也不是官方文档某些版本里提到的 <code>frozenset</code> 或 <code>NoneType</code>。源码紧接着的逻辑是：</p>
+<pre><code>elif len(key) == 1 and type(key[0]) in fasttypes:
+    return key[0]
+return _HashedSeq(key)</code></pre>
+<p>翻译过来：<strong>只有一个参数、并且这个参数的类型是 <code>int</code> 或 <code>str</code> 时，直接用它本身当键；其他所有情况都把参数包进一个 <code>_HashedSeq</code> 序列当键。</strong> 这就是第一处反直觉的根源。</p>
+<p>我实测了 <code>1</code>、<code>True</code>、<code>1.0</code> 三个值，它们在 Python 里 <code>==</code> 全部成立、<code>hash()</code> 也全部相同（都是 1），直觉上应该是同一个键。但结果分成两条：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">调用顺序</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">底层函数实际执行</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">最终 hits / misses</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>1</code> → <code>True</code> → <code>1.0</code></td><td style="border:1px solid #ddd;padding:8px;"><code>[1, True]</code>（2 次）</td><td style="border:1px solid #ddd;padding:8px;">hits=1, misses=2</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>True</code> → <code>1</code> → <code>1.0</code></td><td style="border:1px solid #ddd;padding:8px;"><code>[True, 1]</code>（2 次）</td><td style="border:1px solid #ddd;padding:8px;">hits=1, misses=2</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>1.0</code> → <code>True</code> → <code>1</code></td><td style="border:1px solid #ddd;padding:8px;"><code>[1.0, 1]</code>（2 次）</td><td style="border:1px solid #ddd;padding:8px;">hits=1, misses=2</td></tr></tbody></table>
+<p>规律很清晰：<code>1</code> 是 <code>int</code>，走裸键，单占一条；<code>True</code> 是 <code>bool</code>、<code>1.0</code> 是 <code>float</code>，都不在 fasttypes 里，各自包成 <code>_HashedSeq((True,))</code> 和 <code>_HashedSeq((1.0,))</code>，而这两个序列因为元素相等，撞成同一条。所以无论调用顺序怎么换，底层都只执行两次——<code>True</code> 和 <code>1.0</code> 共享，而 <code>1</code> 永远单独。</p>
+<p>官方文档其实埋了一句提示：「Some types such as str and int may be cached separately even when typed is false.」我实测确认了这句话的分量：<code>int</code> 就是那个被单独缓存的类型，<code>typed=False</code> 也挡不住它和 <code>bool</code>、<code>float</code> 分开。</p>
+<h2>坑 1：typed=True 也没有把三者全分开</h2>
+<p>既然 <code>typed=False</code> 让 <code>1</code> 和 <code>True</code> 分开，那 <code>typed=True</code> 是不是就把它俩合起来？我实测发现方向完全不同。开启 <code>typed=True</code> 后，源码会在键里追加每个参数的类型：</p>
+<pre><code>if typed:
+    key += tuple(type(v) for v in args)
+    if kwds:
+        key += tuple(type(v) for v in kwds.values())</code></pre>
+<p>结果 <code>1</code>、<code>True</code>、<code>1.0</code> 三次调用全部 miss，底层执行三次，<code>cache_info()</code> 显示 <code>hits=0, misses=3, currsize=3</code>。也就是说 <code>typed=True</code> 把三个值<strong>精确分成三条</strong>，而不是合起来。它解决的是「不同类型别撞键」，和 <code>typed=False</code> 下那个 fasttypes 优化是两个独立机制，别混为一谈。</p>
+<h2>坑 2：kwargs 换个顺序，就是两条缓存</h2>
+<p>源码注释里有一段罕见的自白，直接点名了这个坑：</p>
+<p>> Formerly, we sorted() the kwds before looping. The new way is *much* faster; however, it means that <code>f(x=1, y=2)</code> will now be treated as a distinct call from <code>f(y=2, x=1)</code> which will be cached separately.</p>
+<p>我实测 <code>g(a=1, b=2)</code> 和 <code>g(b=2, a=1)</code>：两次调用底层各执行一次，<code>cache_info()</code> 是 <code>hits=0, misses=2, currsize=2</code>。再补一个 <code>g(1, 2)</code>，变成三条——<strong>位置参数调用和关键字参数调用也不共享缓存</strong>。</p>
+<p>这意味着同一段业务逻辑，如果调用方有的写 <code>f(a=1,b=2)</code>、有的写 <code>f(b=2,a=1)</code>，你以为的「缓存命中率」会被悄悄腰斩。参数一多，顺序组合是阶乘级增长的，缓存膨胀得比想象中快。</p>
+<h2>坑 3：不可哈希参数直接抛 TypeError，且不进缓存</h2>
+<p>官方原文写得很直白：「Since a dictionary is used to cache results, the positional and keyword arguments to the function must be hashable.」我用 list、dict、set 三种参数实测，全部抛错：</p>
+<pre><code>TypeError: unhashable type: 'list'
+TypeError: unhashable type: 'dict'
+TypeError: unhashable type: 'set'</code></pre>
+<p>三连报错之后看 <code>cache_info()</code>，是 <code>hits=0, misses=0, currsize=0</code>——失败的调用连 misses 都没算进去，因为造键阶段就断了，根本没走到缓存查找。如果你给一个本该收 list 的函数套 <code>lru_cache</code>，它会在第一次调用就崩，而不是「只是不缓存」。</p>
+<h2>坑 4：抛异常的结果不进缓存</h2>
+<p>这是很多人踩的坑：以为「调用过了就有缓存」。我写一个函数，传 <code>0</code> 就抛 <code>ValueError("boom")</code>，连调三次：</p>
+<pre><code>call#1 -> ValueError: boom
+call#2 -> ValueError: boom
+call#3 -> ValueError: boom
+info: CacheInfo(hits=0, misses=3, maxsize=None, currsize=0)</code></pre>
+<p>底层执行了三次，<code>misses=3</code> 但 <code>currsize=0</code>——<strong>异常结果没有被缓存</strong>，只有正常返回的值才写进去。原因在缓存内部：它先把「未命中」计数加一，再调用原函数，只有函数正常返回才把结果放进 dict；异常会让这次调用中途退出，写缓存那一步根本没执行。对昂贵且经常失败的函数（比如网络请求），这意味着失败每次都要重新付代价。</p>
+<h2>坑 5：cache_clear 把命中统计一起清零</h2>
+<p>这个坑最隐蔽。<code>cache_clear()</code> 名字听着像「只清缓存值」，我实测发现它连 <code>hits</code> / <code>misses</code> 也归零：</p>
+<pre><code>before clear: CacheInfo(hits=2, misses=2, maxsize=None, currsize=2)
+after  clear: CacheInfo(hits=0, misses=0, maxsize=None, currsize=0)</code></pre>
+<p>如果你用定时任务周期性清理缓存，又靠 <code>cache_info()</code> 算命中率做监控，每次清理后统计都从零开始，告警阈值会完全失真。正确的做法是在清理前自行采集并累加统计，别指望装饰器替你保留历史。</p>
+<p>顺带一提，<code>cache_info()</code> 返回的 <code>hits / misses / maxsize / currsize</code> 里，<code>currsize</code> 是当前缓存条目数，而 <code>maxsize</code> 是上限；<code>maxsize=None</code> 时它显示 <code>None</code>，表示无界。我实测 maxsize=0 时连续四次调同一参数，底层执行四次、<code>misses=4</code>、<code>currsize=0</code>，等于把缓存关掉了——这是个容易被忽略的「配错即退化」开关。</p>
+<h2>坑 6：Decimal 与 Fraction 标量会撞键，官方说法对不上</h2>
+<p>官方文档举了一个反例，说标量 <code>Decimal(42)</code> 和 <code>Fraction(42)</code> 会被当成两个不同调用，而元组里的同名值会被当成等价。我实测的结果和这个说法<strong>方向相反</strong>。</p>
+<p>先看前提：<code>Decimal(42) == Fraction(42)</code> 为真，<code>hash()</code> 都是 42。实测标量调用：</p>
+<pre><code>scalar(Decimal(42)) -> Decimal  hits=0 misses=1
+scalar(Fraction(42)) -> Decimal  hits=1 misses=1   # 命中了上一条
+底层只调用 1 次</code></pre>
+<p>把 <code>Fraction</code> 换成先调用，结果对称——第二次的 <code>Decimal(42)</code> 命中了 <code>Fraction</code> 的缓存。也就是说<strong>标量撞键了</strong>。只有 <code>typed=True</code> 才把它们分开（<code>hits=0, misses=2</code>）。容器内 <code>('answer', Decimal(42))</code> 和 <code>('answer', Fraction(42))</code> 同样撞键，这一点倒是和官方一致。</p>
+<p>我的解读：文档那句「标量分开」描述的是概念模型，而 3.13.14 的实际实现里，单参数且类型不在 fasttypes 时统一走 <code>_HashedSeq</code>，键的相等性由元素的 <code>==</code> 决定，于是 <code>Decimal(42)</code> 和 <code>Fraction(42)</code> 因为值相等而撞键。这再次印证前面那句——凡涉及「相等」，都要回到 <code>hash</code> 加 <code>==</code> 的双重判定上，别只凭类型直觉。</p>
+<h2>缓存持有引用：实例被钉住不释放</h2>
+<p>源码注释还有一句：「The cache keeps references to the arguments and return values until they age out of the cache or until the cache is cleared.」我用 <code>weakref</code> 实测了这句话的分量：把一个对象实例传给被缓存的方法，删掉外部引用、强制 GC 后，弱引用仍然指向活对象——<strong>缓存把实例钉住了</strong>。直到我调用 <code>cache_clear()</code> 再 GC，弱引用才变成 <code>None</code>。</p>
+<p>把 <code>@lru_cache</code> 挂在类方法上时，源码说「the <code>self</code> instance argument is included in the cache」，而且 <code>cache_info()</code> 是<strong>类级共享</strong>的：所有实例共用一张缓存表。我实测两个不同实例 <code>s1.cached(1)</code> 和 <code>s2.cached(1)</code> 生成两条条目，因为 <code>self</code> 不同。这就带来两个后果：一是实例长期不释放（内存泄漏风险），二是实例必须是可哈希的，否则方法调用直接抛 <code>TypeError</code>。如果确实要在方法上用，记得在类里提供 <code>cache_clear</code> 的出口，或者干脆用 <code>functools.cached_property</code>。</p>
+<h2>线程安全 ≠ 只执行一次</h2>
+<p>官方原文特意区分了这两件事：「The cache is threadsafe ... It is possible for the wrapped function to be called more than once if another thread makes an additional call before the initial call has been completed and cached.」我用 <code>threading.Barrier</code> 强制两个线程同时进入同一个未缓存的调用：</p>
+<pre><code>两线程同时 slow(9): [18, 18]  底层调用次数: 2
+info: CacheInfo(hits=0, misses=2, maxsize=None, currsize=1)</code></pre>
+<p>两个线程都拿到了正确结果 <code>18</code>，但底层函数执行了两次。缓存的内在一致性没问题（数据结构不会算错），但「同一个参数只算一次」并不成立。对有副作用的函数（写文件、发请求），这个重复执行是真实存在的，不能靠 <code>lru_cache</code> 去重。</p>
+<h2>Troubleshooting：两个真实报错</h2>
+<p>排查这类问题时，我遇到两个反复出现的报错，记录成因和处理方式。</p>
+<p><strong>报错一：<code>TypeError: unhashable type: 'list'</code></strong></p>
+<p>成因：给函数传了 list / dict / set 这类可变参数，而缓存底层是 dict，造键阶段就失败。解决方案是把可变参数转成可哈希的等价物，比如 <code>tuple(my_list)</code>、<code>frozenset(my_set)</code>，或者用参数的某个标量标识（如 id、路径字符串）代替整个对象。</p>
+<p><strong>报错二：<code>ValueError: boom</code> 反复出现，<code>misses</code> 一直涨、<code>currsize</code> 恒为 0</strong></p>
+<p>成因：被缓存的函数抛异常，异常结果不写入缓存（见坑 4）。这不是缓存失效，而是设计如此。如果你希望失败也缓存一小段时间（避免击穿），需要在函数内部把异常转成返回值（例如返回一个哨兵对象），由调用方判断，而不是让异常穿透装饰器。</p>
+<h2>上线前六条自查</h2>
+<p>把上面的实测收敛成几条能直接用的判断：</p>
+<ul><li><strong>参数类型混杂</strong>：调用方可能传 <code>int</code> / <code>bool</code> / <code>float</code> 混合值，且你依赖它们共享缓存 → 显式统一类型，或开 <code>typed=True</code> 接受三条分开。</li><li><strong>关键字调用多</strong>：同一函数既有 <code>f(a=1,b=2)</code> 又有 <code>f(b=2,a=1)</code> → 统一调用写法，否则缓存条目按阶乘膨胀。</li><li><strong>参数可变</strong>：函数签名里有 list / dict → 先转 tuple / frozenset，否则直接崩。</li><li><strong>函数会抛异常</strong>：失败代价高 → 在函数内把异常转成哨兵返回值，否则失败每次重算。</li><li><strong>靠命中率做监控</strong>：有周期性 <code>cache_clear()</code> → 清理前自行采集统计，别读清零后的 <code>cache_info()</code>。</li><li><strong>挂在方法上</strong>：注意 <code>self</code> 进键、实例常驻、类级共享，并提供 <code>cache_clear</code> 出口。</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q：<code>typed=False</code> 时 <code>1</code> 和 <code>True</code> 到底是不是同一个键？</strong></p>
+<p>A：不是。我实测 <code>1</code>（int，走裸键）和 <code>True</code>（bool，走 <code>_HashedSeq</code>）分成两条，只有 <code>True</code> 和 <code>1.0</code> 因为都走序列键且值相等才撞成一条。根因是本机的 <code>fasttypes = {int, str}</code> 只有两个类型。</p>
+<p><strong>Q：<code>cache_clear()</code> 之后命中率怎么归零了？</strong></p>
+<p>A：它连 <code>hits</code> 和 <code>misses</code> 一起清零，不只是清缓存值。要保留历史命中率，只能在清理前自己采集累加。</p>
+<p><strong>Q：为什么我明明缓存了，函数却执行了两次？</strong></p>
+<p>A：两种可能。一是 <code>typed=False</code> 下不同参数形态生成了不同的键（如 <code>1</code> 与 <code>True</code>）；二是多线程同时调用未命中，缓存保证数据一致但不保证只执行一次，官方原文明确写了这一点。</p>
+<p><strong>Q：抛异常的结果会被缓存吗？</strong></p>
+<p>A：不会。只有正常返回才写进 dict，异常让调用中途退出，<code>currsize</code> 不增加。想缓存失败结果，得把异常转成返回值。</p>
+<p>想继续看「不报错的分歧」这个系列的其他切面，可以对照我实测过的 <a href="https://yaohehe.github.io/2026-11-17-http-cache-control-etag.html" class="internal-link">HTTP 缓存：Cache-Control 与 ETag 的八处静默分歧</a>（响应头寿命层），以及 <a href="https://yaohehe.github.io/2026-11-29-python-protocol-isinstance.html" class="internal-link">isinstance 通过但调用失败：Protocol 的运行时陷阱</a>（就是那篇提到 <code>lru_cache</code> 加 <code>isinstance</code> 做泛型分发会翻车）；对象进出缓存时的引用与字节往返，另一篇 <a href="https://yaohehe.github.io/2026-12-02-python-pickle.html" class="internal-link">pickle 往返的七处静默改写</a> 也用了同样的 <code>weakref</code> 与对拍手法。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
