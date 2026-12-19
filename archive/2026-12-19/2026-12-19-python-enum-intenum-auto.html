@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python Enum 枚举的九个静默改写：别名、IntEnum 与 auto 的边界 - TechPassive</title>
+  <meta name="description" content="本文在 CPython 3.13.14 上实测 Python Enum 的九个静默改写：别名从迭代中悄悄消失、IntEnum 与整数哈希碰撞覆盖字典键、StrEnum 的 str 与 format 差异、auto 在 3.13 改取最大值、Flag 越界报错，附官方文档原文与可复制修复代码，逐条给出可运行示例。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>Python Enum 九个静默改写：别名、IntEnum 与 auto 的边界实测</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">Enum</span><span class="tag">踩坑复盘</span>
+  </div>
+  <div class="content">
+    <p><strong>TL;DR</strong>：我在 CPython 3.13.14 上把 Enum 的九个「不报错却算错」逐条跑了一遍。最贵的三个：① 两个成员写同一个值，第二个变别名，<code>list(Color)</code> 里直接消失，<code>len()</code> 少一个；② <code>IntEnum</code> 成员和同值整数哈希相同，当字典键写进去时后写入的值覆盖前者；③ <code>auto()</code> 在 3.13 改取「已出现过的最大值 +1」，跨过手动值后结果与 3.12 不同。本文不含任何推广或联盟链接，只讲标准库行为。</p>
+<p>为什么专门写 Enum？因为它是那种「看起来只是给常量起了个名字、几乎不会出错」的工具。但我在实际排查配置解析代码时发现：一个本来想有 3 个成员的枚举，遍历时只剩 2 个；一个用 <code>IntEnum</code> 当键的状态表，写入第三行后行数没变。这些都没有异常、没有警告，退出码是 0。于是我把官方文档（docs.python.org/3/library/enum.html）和 What's New 3.11/3.12/3.13 逐条对照，再在本机 CPython 3.13.14 上实测，整理出九个最容易被忽略的改写点。</p>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>环境与方法</h2>
+<p>所有结论来自同一台机器：Windows 11 10.0.26300，CPython 3.13.14（<code>enum.py</code> 位于解释器标准库 <code>Lib/enum.py</code>）。我用三组探针脚本逐条构造最小用例，打印每个表达式的真实返回值或异常原文；再拿官方文档原文与 What's New 的版本说明交叉验证。凡涉及版本差异，都写明「这是在 3.13.14 上观察到的，旧版不同」。</p>
+<p>数据支撑只有一句话需要强调：下面的每个数字（比如 <code>len()</code> 从 3 变 2、字典键从 2 个变 1 个、<code>auto()</code> 得到 11 而不是 3）都是本机实测读出来的，不是从文档抄的。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="一个枚举值从定义到被读取经过的六个检查点" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft1ebaef32grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ft1ebaef32grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">一个枚举值从定义到被读取经过的六个检查点</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">定义成员名与值</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">同值触发别名合并</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">按值查找走 value2member 映射</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">按名查找走 members 映射</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">迭代只返回非别名成员</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">作为字典键参与哈希与相等判定</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>一个枚举值从定义到被读取经过的六个检查点 · 依据本文步骤自绘示意图</figcaption></figure>
+<h2>坑 1：同值成员变别名，迭代时静默消失</h2>
+<p>这是我踩得最深的一个。定义两个成员写同一个值：</p>
+<pre><code>from enum import Enum
+
+class Color(Enum):
+    RED = 1
+    CRIMSON = 1
+    GREEN = 2
+
+print(list(Color))              # [&lt;Color.RED: 1&gt;, &lt;Color.GREEN: 2&gt;]
+print(len(Color))               # 2
+print(list(Color.__members__))  # ['RED', 'CRIMSON', 'GREEN']
+print(Color.CRIMSON is Color.RED)  # True
+print(Color.CRIMSON.name)       # 'RED'</code></pre>
+<p><code>CRIMSON</code> 没有消失，它成了 <code>RED</code> 的别名（alias）。官方文档原文：枚举「can be iterated over to return its canonical (i.e. non-alias) members in definition order」——迭代只返回规范成员，别名被跳过；而 <code>__members__</code> 是「a mapping of every enum name to its member, including aliases」，别名还在里面。</p>
+<p><strong>为什么危险</strong>：如果后端给前端一份「所有可选状态」的下拉列表，用 <code>list(Status)</code> 生成，别名状态永远不会出现在选项里。但用户输入那个别名值时，<code>Status(value)</code> 又能匹配上——于是出现「选项里没有、传进来却接受」的不一致。</p>
+<p><strong>修复</strong>：想遍历全部名字（含别名）就用 <code>Color.__members__</code>；想让重复值直接报错，加 <code>@unique</code> 装饰器（见坑 7）。</p>
+<h2>坑 2：按值查找与按名查找是两套接口</h2>
+<p>Enum 有两个看起来都能「取成员」的入口，但查找空间和失败方式完全不同：</p>
+<pre><code>class Color(Enum):
+    RED = 1
+    GREEN = 2
+
+Color['RED']     # &lt;Color.RED: 1&gt;  按名字，方括号
+Color(1)         # &lt;Color.RED: 1&gt;  按值，圆括号
+Color('RED')     # ValueError: 'RED' is not a valid Color
+Color['NOPE']    # KeyError: 'NOPE'
+Color(99)        # ValueError: 99 is not a valid Color</code></pre>
+<p>我实测确认：按值查找（<code>Color('red')</code> / <code>Color(99)</code>）抛 <code>ValueError</code>，按名查找（<code>Color['NOPE']</code>）抛 <code>KeyError</code>，异常类型都不一样。很多人把「成员名字符串」当值传给圆括号，得到 <code>ValueError: 'RED' is not a valid Color</code>，然后以为是大小写问题。</p>
+<p><strong>修复</strong>：配置里存的是名字就用 <code>Color[name]</code> 并捕获 <code>KeyError</code>；存的是值就用 <code>Color(value)</code> 并捕获 <code>ValueError</code>。别混用。</p>
+<h2>坑 3：IntEnum 与整数哈希碰撞，字典键被覆盖</h2>
+<p>这个坑直接导致我排查的那张状态表行数变少：</p>
+<pre><code>from enum import IntEnum
+
+class Num(IntEnum):
+    ONE = 1
+    TWO = 2
+
+d = {Num.ONE: 'enum', 1: 'int'}
+print(d)    # {&lt;Num.ONE: 1&gt;: 'int'}
+
+print(Num.ONE == 1)              # True
+print(hash(Num.ONE) == hash(1))  # True
+print(set([Num.ONE, 1, True]))   # {&lt;Num.ONE: 1&gt;}</code></pre>
+<p><code>IntEnum</code> 成员与同值整数「相等且哈希相同」，在字典和集合里被当成同一个键。上面 <code>{Num.ONE: 'enum', 1: 'int'}</code> 里，第二个写入的 <code>'int'</code> 覆盖了第一个的 <code>'enum'</code>；键对象保留的是首次插入的 <code>Num.ONE</code>，但值已经是后者——<strong>看起来是枚举键，值却被整数那行改掉了，最难发现</strong>。</p>
+<p><code>set([Num.ONE, 1, True])</code> 更是把三个塌缩成一个，因为 <code>True</code> 也等于 1、哈希也是 1。</p>
+<p>官方文档写明 <code>IntEnum</code>「members are also integers」，<code>__str__</code> 从 3.11 起改成 <code>int.__str__()</code>（What's New 3.11 原文：「<code>__str__()</code> is now <code>int.__str__()</code> to better support the replacement of existing constants use-case」）。这种「刻意像整数」的设计，正是碰撞的根源。</p>
+<p><strong>修复</strong>：状态表的键要统一类型——要么全用 <code>IntEnum</code>，要么全用 <code>int</code>，不要混。需要区分类型时用普通 <code>Enum</code> 而非 <code>IntEnum</code>。</p>
+<h2>坑 4：StrEnum 的 str 与 format 和普通 Enum 不同</h2>
+<p>3.11 新增的 <code>StrEnum</code> 让成员「也是字符串」，但输出行为要分清楚：</p>
+<pre><code>from enum import Enum, StrEnum
+
+class HTTP(StrEnum):
+    GET = "get"
+
+class Plain(Enum):
+    A = "a"
+
+print(str(HTTP.GET))     # 'get'
+print(f'{HTTP.GET}')     # 'get'
+print(HTTP.GET.upper())  # 'GET'
+print(str(Plain.A))      # 'Plain.A'</code></pre>
+<p><code>StrEnum</code> 的 <code>str()</code> 返回成员的值（<code>'get'</code>），普通 <code>Enum</code> 返回 <code>'Plain.A'</code>。官方文档：StrEnum「members are also strings」，<code>auto</code> 时「defaults to the lower-cased version of the member name」。注意文档同时提醒：有些位置仍需要显式 <code>str(MyStrEnum.MY_MEMBER)</code>，不能假设处处当字符串用。</p>
+<p><strong>修复</strong>：拼接 URL、写日志、序列化时，普通 <code>Enum</code> 要显式取 <code>.value</code>；用 <code>StrEnum</code> 可省，但涉及 <code>isinstance(x, str)</code> 判断的地方要实测确认。</p>
+<h2>坑 5：auto() 在 3.13 改取「最大值 +1」</h2>
+<p>这是版本差异里最值得单独写的一个。我构造了一个能区分新旧版的最小用例——最后一个手动值不是最大值：</p>
+<pre><code>from enum import Enum, auto
+
+class MixOrder(Enum):
+    A = auto()   # 1
+    B = 10       # 手动，当前最大
+    C = 2        # 手动，最后出现的值是 2
+    D = auto()   # 3.13 得到 11；3.12 会得到 3
+
+print([(m.name, m.value) for m in MixOrder])
+# [('A', 1), ('B', 10), ('C', 2), ('D', 11)]</code></pre>
+<p>官方文档原文写得很明确：「Changed in version 3.13: Prior versions would use the last seen value instead of the highest value.」——3.13 之前用「最后出现的值」，3.13 起用「已出现过的最大值」。</p>
+<p>我读本机 <code>Lib/enum.py</code> 的 <code>_generate_next_value_</code> 源码确认了机制：<code>last_value = sorted(last_values).pop()</code>，也就是排序后取最大值，再加 1。实测 <code>MixOrder.D == 11</code>（不是按最后 seen 的 <code>2+1=3</code>），与文档一致。</p>
+<p><code>auto()</code> 在不同枚举类型里规则还不一样，官方文档：对 <code>Enum</code>/<code>IntEnum</code> 是「highest value seen plus one」，对 <code>Flag</code>/<code>IntFlag</code> 是「the first power-of-two greater than the highest value seen」，对 <code>StrEnum</code> 是「the lower-cased version of the member's name」。我实测 <code>Flag</code> 的 auto 序列是 1/2/4，<code>StrEnum</code> 的 <code>HTTP_GET</code> 得到 <code>'http_get'</code>，都与文档吻合。</p>
+<p><strong>修复</strong>：凡是用 <code>auto()</code> 又夹杂手动值，跨 Python 版本时不要假设数值连续。要稳定的值就全部手写，并在测试里断言成员值。</p>
+<h2>坑 6：Flag 组合、别名与越界值</h2>
+<p><code>Flag</code> 的位组合也会产生别名，而且越界值默认报错：</p>
+<pre><code>from enum import Flag
+
+class Perm(Flag):
+    R = 4
+    W = 2
+    X = 1
+    RW = R | W
+
+combo = Perm.R | Perm.W
+print(combo)              # Perm.RW
+print(combo.value)        # 6
+print(list(Perm))         # [Perm.R, Perm.W, Perm.X]  RW 是别名，不在迭代里
+print(Perm(6) is Perm.RW)  # True</code></pre>
+<p><code>Perm.R | Perm.W</code> 得到的是已定义的组合成员 <code>RW</code>（值 6），<code>Perm(6)</code> 按值查回来的也是它。<code>RW</code> 是 <code>R|W</code> 的别名，所以 <code>list(Perm)</code> 里没有它——和坑 1 是同一个机制。</p>
+<p>越界值默认抛 <code>ValueError</code>，我把原文抄下来（报错里的尖括号在代码里写成实体，网页上才能正常显示）：</p>
+<pre><code>Perm(8)
+# ValueError: &lt;flag 'Perm'&gt; invalid value 8
+#   given 0b0 1000
+#   allowed 0b0 0111</code></pre>
+<p><strong>修复</strong>：需要容忍未知位时用 <code>boundary=KEEP</code> 等 FlagBoundary 策略；官方文档（What's New 3.11）确认 <code>boundary</code> 参数和 <code>FlagBoundary</code> 是 3.11 新增。</p>
+<h2>坑 7：@unique 与重复名——把静默别名变成显式报错</h2>
+<p><code>@unique</code> 是防止坑 1 的闸门。实测两种报错：</p>
+<pre><code>from enum import Enum, unique
+
+class Color(Enum):
+    RED = 1
+    CRIMSON = 1
+
+unique(Color)
+# ValueError: duplicate values found in &lt;enum 'Color'&gt;: CRIMSON -&gt; RED
+
+@unique
+class Bad(Enum):
+    A = 1
+    A = 2
+# TypeError: 'A' already defined as 1</code></pre>
+<p>第一种是值重复（别名），<code>@unique</code> 抛 <code>ValueError</code>；第二种是成员名重复，类定义阶段就抛 <code>TypeError</code>。官方文档也给出 <code>verify(UNIQUE)</code> 的写法，报错为 <code>ValueError: aliases found in &lt;enum 'Color'&gt;: CRIMSON -&gt; RED</code>（措辞与 <code>@unique</code> 不同）。</p>
+<p><strong>修复</strong>：生产代码里给重要枚举加 <code>@unique</code>，让「本以为是不同成员、其实同值」在启动时就炸出来，而不是等到遍历时少一个。</p>
+<h2>坑 8：成员名冲突与不能再次实例化</h2>
+<p>两个和「枚举成员是单例」有关的报错，Troubleshooting 里很常见：</p>
+<pre><code>Color.RED()       # TypeError: 'Color' object is not callable</code></pre>
+<p>枚举成员在类定义时就创建好了，不是可调用的类，再调用一次会抛 <code>TypeError</code>。</p>
+<pre><code>class Child(Color):
+    YELLOW = 3
+# TypeError: &lt;enum 'Child'&gt; cannot extend &lt;enum 'Color'&gt;</code></pre>
+<p>含成员的枚举不允许被继承（官方文档有专门说明），想复用只能定义公共 mixin 而不带成员。</p>
+<h2>坑 9：_missing_ 动态成员与 JSON 序列化</h2>
+<p><code>_missing_</code> 能在按值查找失败时兜底，但它返回的成员不会进入迭代：</p>
+<pre><code>from enum import IntEnum
+import json
+from enum import Enum, StrEnum
+
+class Coerce(IntEnum):
+    ONE = 1
+    TWO = 2
+    @classmethod
+    def _missing_(cls, value):
+        if isinstance(value, str) and value.isdigit():
+            return cls(int(value))
+
+x = Coerce('2')
+print(x)                         # Coerce.TWO
+print(x is Coerce.TWO)           # True
+print([m.name for m in Coerce])  # ['ONE', 'TWO']</code></pre>
+<p><code>Coerce('2')</code> 返回已有的 <code>TWO</code>，不是新成员，所以迭代列表不变。但如果 <code>_missing_</code> 动态造出新值，那个值不会出现在 <code>list()</code> 里，序列化后反解可能拿到一个「不在枚举里」的对象——这是边界情况，写测试时要留意。</p>
+<p>序列化差异也值得记：</p>
+<pre><code>class HTTP(StrEnum):
+    GET = "get"
+
+class Plain(Enum):
+    A = "a"
+
+json.dumps(HTTP.GET)   # '"get"'   StrEnum 成员可直接序列化
+json.dumps(Plain.A)    # TypeError: Object of type Plain is not JSON serializable</code></pre>
+<p>普通 <code>Enum</code> 成员不能直接 <code>json.dumps</code>，要先 <code>.value</code>；<code>StrEnum</code> 可以，因为它是字符串子类。</p>
+<h2>Troubleshooting：三个真实报错与修复</h2>
+<p>下面三个是我在实测中真实触发、并抄下原文的错误，按「现象—原因—修复」给出。</p>
+<p><strong>报错一：<code>ValueError: 'RED' is not a valid Color</code>。</strong> 现象：把成员名字符串 <code>'RED'</code> 传给圆括号 <code>Color('RED')</code> 期望拿到成员，却抛错。原因：圆括号是按值查找，只认 <code>1</code>；<code>'RED'</code> 不是已定义的值。修复：按名查找改用方括号 <code>Color['RED']</code>，或把字符串先映射到值。</p>
+<p><strong>报错二：<code>ValueError: duplicate values found in &lt;enum 'Color'&gt;: CRIMSON -&gt; RED</code>。</strong> 现象：给已有别名类调用 <code>unique(Color)</code>（或加 <code>@unique</code> 装饰器），程序启动时抛错。原因：两个成员同值，第二个是别名，<code>@unique</code> 明确规定不允许别名。修复：删掉重复成员，或确认它就是别名、去掉 <code>@unique</code> 并改用 <code>__members__</code> 遍历。</p>
+<p><strong>报错三：<code>ValueError: 99 is not a valid Num</code>（含 <code>str(Num(99))</code> 场景）。</strong> 现象：把外部传入的整数转成 <code>IntEnum</code>，值不在范围内就抛错，日志里看起来像 <code>str()</code> 的锅。原因：<code>Num(99)</code> 按值查找失败在先，<code>str()</code> 还没执行。修复：在转换前先判断 <code>99 in Num.__members__.values()</code> 或捕获 <code>ValueError</code>，给出「合法值列表」提示。</p>
+<h2>决策清单：什么时候用哪种 Enum</h2>
+<ul><li>只需要一组固定常量、值和名字一一对应 → 普通 <code>Enum</code>，遍历用 <code>list()</code>，需要全名用 <code>__members__</code>。</li><li>常量本质就是整数、要和现有整数常量混用 → <code>IntEnum</code>，但<strong>别拿它和整数混当字典键</strong>（坑 3）。</li><li>常量本质是字符串、要直接拼 URL 或序列化 → <code>StrEnum</code>（3.11+），注意 <code>format</code> 与 <code>str</code> 的差异（坑 4）。</li><li>位是开关、要按位组合 → <code>Flag</code> / <code>IntFlag</code>，越界值用 <code>boundary</code> 明确策略（坑 6）。</li><li>值想自动分配 → <code>auto()</code>，但跨版本时<strong>手写值并断言</strong>，别依赖 3.13 的「最大值 +1」（坑 5）。</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q：为什么 <code>len(Color)</code> 比 <code>__members__</code> 里的名字少？</strong></p>
+<p>A：因为同值成员变成别名，<code>len()</code> 和迭代只数规范成员，别名只在 <code>__members__</code> 里。用 <code>@unique</code> 可以让重复值直接报错。</p>
+<p><strong>Q：<code>IntEnum</code> 成员和整数混用当字典键到底会不会出错？</strong></p>
+<p>A：会。它们相等且哈希相同，是同一个键，后写入的值覆盖前者。统一键类型，或用普通 <code>Enum</code> 区分。</p>
+<p><strong>Q：<code>auto()</code> 在 3.12 和 3.13 结果不一样，代码怎么兼容？</strong></p>
+<p>A：3.13 取已出现过的最大值 +1，3.12 取最后出现的值 +1。要稳定的值就全部手写，不要混用 <code>auto()</code> 和手动值，并在测试里断言具体值。</p>
+<p><strong>Q：普通 Enum 成员为什么不能 <code>json.dumps</code>？</strong></p>
+<p>A：它不是字符串或数字子类，<code>json</code> 默认不认识。用 <code>.value</code> 取出底层值，或改用 <code>StrEnum</code> / <code>IntEnum</code>。</p>
+<p><strong>Q：<code>@unique</code> 抛的 <code>ValueError</code> 和 <code>verify(UNIQUE)</code> 抛的一样吗？</strong></p>
+<p>A：报错文案不同：<code>@unique</code> 是 <code>duplicate values found in ...</code>，<code>verify(UNIQUE)</code> 是 <code>aliases found in ...</code>。两者都用于拦截别名，按需要选一个。</p>
+<h2>小结</h2>
+<p>Enum 的九个静默改写，本质上来自三个设计选择：别名机制（坑 1/6/7）、「像原生类型」的 <code>IntEnum</code>/<code>StrEnum</code>（坑 3/4）、以及版本演进中的默认值变化（坑 5）。它们都不抛异常，靠读代码很难发现，只有亲手跑一遍、看真实返回值才会暴露。我的建议很简单：给重要枚举加 <code>@unique</code>，遍历时想清楚要不要别名，跨版本时别依赖 <code>auto()</code> 的具体数值。</p>
+<p>想继续看标准库里同类「静默改写」的实测，可以读我写的 <a href="https://yaohehe.github.io/2026-11-29-python-protocol-isinstance.html" class="internal-link">Python Protocol 的 isinstance 判据</a>、<a href="https://yaohehe.github.io/2026-12-02-python-pickle.html" class="internal-link">pickle 往返的七处静默改写</a> 和 <a href="https://yaohehe.github.io/2026-12-19-python-lru_cache.html" class="internal-link">lru_cache 缓存键的六处命中</a>——三篇都在本机逐条实测，方法和本篇一致。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>

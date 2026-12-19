@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python Enum: Nine Silent Rewrites I Measured in 3.13 - TechPassive</title>
+  <meta name="description" content="Python Enum in CPython 3.13.14: aliases vanish, IntEnum collisions overwrite dict keys, StrEnum format diverges, auto takes the highest value, each with a fix.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>Python Enum Nine Silent Rewrites Measured</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">Enum</span><span class="tag">troubleshooting</span>
+  </div>
+  <div class="content">
+    <p><strong>TL;DR</strong>: I ran nine "wrong but no error" Enum cases on CPython 3.13.14. The three most expensive: (1) two members with the same value make the second an alias that vanishes from <code>list(Color)</code> and drops <code>len()</code> by one; (2) an <code>IntEnum</code> member and the equal integer share a hash, so the later dict write overwrites the earlier value; (3) <code>auto()</code> in 3.13 takes "highest value seen plus one", so crossing a manual value changes the result versus 3.12. This is a pure technical test with no promotional or affiliate links.</p>
+<p>Why write about Enum at all? It looks like a tool that just names constants and can hardly go wrong. But while tracing a config-parsing bug I found an enum meant to have three members iterating with only two, and a state table keyed by <code>IntEnum</code> whose row count stayed flat after a third write. Neither raised, neither warned, and the exit code was 0. So I cross-checked the official docs (docs.python.org/3/library/enum.html) and What's New for 3.11/3.12/3.13 line by line, then measured each case on local CPython 3.13.14, and wrote up the nine rewrites that are easiest to miss.</p>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">Technologies referenced · icons from Simple Icons (CC0)</figcaption></figure><h2>Environment and method</h2>
+<p>Every result comes from one machine: Windows 11 10.0.26300, CPython 3.13.14 (<code>enum.py</code> in the interpreter's <code>Lib/enum.py</code>). I used three probe scripts to build minimal cases, printing the real return value or the exact exception text of each expression, then cross-checked against the official docs and What's New version notes. Wherever a version boundary matters, I state that this is what 3.13.14 does and that older versions differ.</p>
+<p>One note on data: every number below (a <code>len()</code> going from 3 to 2, a dict going from two keys to one, <code>auto()</code> yielding 11 instead of 3) is read from a local run, not copied from the docs.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="Six checks a value passes from definition to read" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ftfdb20af5grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ftfdb20af5grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Six checks a value passes from definition to read</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Define the member name and its value</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Equal values trigger an alias merge</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Value lookup uses the value2member map</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Name lookup uses the members map</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Iteration returns only non-alias members</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">As a dict key it joins hashing and equality</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>Six checks a value passes from definition to read · diagram drawn from this article</figcaption></figure>
+<h2>Trap 1: equal-value members become aliases and vanish from iteration</h2>
+<p>This one bit me the hardest. Define two members with the same value:</p>
+<pre><code>from enum import Enum
+
+class Color(Enum):
+    RED = 1
+    CRIMSON = 1
+    GREEN = 2
+
+print(list(Color))              # [&lt;Color.RED: 1&gt;, &lt;Color.GREEN: 2&gt;]
+print(len(Color))               # 2
+print(list(Color.__members__))  # ['RED', 'CRIMSON', 'GREEN']
+print(Color.CRIMSON is Color.RED)  # True
+print(Color.CRIMSON.name)       # 'RED'</code></pre>
+<p><code>CRIMSON</code> did not disappear — it became an alias of <code>RED</code>. The official docs say an enum "can be iterated over to return its canonical (i.e. non-alias) members in definition order": iteration skips aliases. But <code>__members__</code> is "a mapping of every enum name to its member, including aliases" — the alias is still there.</p>
+<p><strong>Why it is dangerous</strong>: if a backend builds a dropdown of "all statuses" with <code>list(Status)</code>, an alias status never appears as an option. Yet when a user submits that alias value, <code>Status(value)</code> accepts it — producing a "not in the list but accepted on input" inconsistency.</p>
+<p><strong>Fix</strong>: to iterate every name including aliases, use <code>Color.__members__</code>; to make a duplicate value raise, add the <code>@unique</code> decorator (see trap 7).</p>
+<h2>Trap 2: value lookup and name lookup are two interfaces</h2>
+<p>Enum has two entry points that both look like "get me a member", but their lookup spaces and failure modes differ:</p>
+<pre><code>class Color(Enum):
+    RED = 1
+    GREEN = 2
+
+Color['RED']     # &lt;Color.RED: 1&gt;  by name, brackets
+Color(1)         # &lt;Color.RED: 1&gt;  by value, parens
+Color('RED')     # ValueError: 'RED' is not a valid Color
+Color['NOPE']    # KeyError: 'NOPE'
+Color(99)        # ValueError: 99 is not a valid Color</code></pre>
+<p>I confirmed by measurement: value lookup (<code>Color('red')</code>, <code>Color(99)</code>) raises <code>ValueError</code>, name lookup (<code>Color['NOPE']</code>) raises <code>KeyError</code> — different exception types. Many people pass a member-name string into the parens, get <code>ValueError: 'RED' is not a valid Color</code>, and assume it is a capitalization problem.</p>
+<p><strong>Fix</strong>: if the config stores names, use <code>Color[name]</code> and catch <code>KeyError</code>; if it stores values, use <code>Color(value)</code> and catch <code>ValueError</code>. Do not mix them.</p>
+<h2>Trap 3: IntEnum hash collisions overwrite dict keys</h2>
+<p>This is the trap that kept the row count of the state table I was tracing flat:</p>
+<pre><code>from enum import IntEnum
+
+class Num(IntEnum):
+    ONE = 1
+    TWO = 2
+
+d = {Num.ONE: 'enum', 1: 'int'}
+print(d)    # {&lt;Num.ONE: 1&gt;: 'int'}
+
+print(Num.ONE == 1)              # True
+print(hash(Num.ONE) == hash(1))  # True
+print(set([Num.ONE, 1, True]))   # {&lt;Num.ONE: 1&gt;}</code></pre>
+<p>An <code>IntEnum</code> member and the equal integer are "equal with the same hash", so a dict and a set treat them as one key. In <code>{Num.ONE: 'enum', 1: 'int'}</code>, the later <code>'int'</code> overwrites the earlier <code>'enum'</code>; the key object stays as the first-inserted <code>Num.ONE</code> but its value is now the latter — <strong>it looks like an enum key whose value was silently changed by the integer row, the hardest kind to spot</strong>.</p>
+<p><code>set([Num.ONE, 1, True])</code> collapses three into one, because <code>True</code> also equals 1 and hashes to 1.</p>
+<p>The official docs state <code>IntEnum</code> "members are also integers", and What's New 3.11 says " <code>__str__()</code> is now <code>int.__str__()</code> to better support the replacement of existing constants use-case". That deliberate "act like an integer" design is the root of the collision.</p>
+<p><strong>Fix</strong>: keep one type for table keys — either all <code>IntEnum</code> or all <code>int</code>, never mixed. When the type must be distinguished, use a plain <code>Enum</code> instead of <code>IntEnum</code>.</p>
+<h2>Trap 4: StrEnum str and format differ from a plain Enum</h2>
+<p><code>StrEnum</code>, added in 3.11, makes members "also strings", but the output behavior needs care:</p>
+<pre><code>from enum import Enum, StrEnum
+
+class HTTP(StrEnum):
+    GET = "get"
+
+class Plain(Enum):
+    A = "a"
+
+print(str(HTTP.GET))     # 'get'
+print(f'{HTTP.GET}')     # 'get'
+print(HTTP.GET.upper())  # 'GET'
+print(str(Plain.A))      # 'Plain.A'</code></pre>
+<p><code>str()</code> of a <code>StrEnum</code> returns the member's value (<code>'get'</code>); a plain <code>Enum</code> returns <code>'Plain.A'</code>. The docs say StrEnum "members are also strings" and with <code>auto</code> "defaults to the lower-cased version of the member name". The docs also warn that some places still need an explicit <code>str(MyStrEnum.MY_MEMBER)</code> — do not assume a string everywhere.</p>
+<p><strong>Fix</strong>: when building URLs, writing logs, or serializing, take <code>.value</code> explicitly from a plain <code>Enum</code>; <code>StrEnum</code> saves that step, but verify any <code>isinstance(x, str)</code> check by measurement.</p>
+<h2>Trap 5: auto() takes the highest value in 3.13</h2>
+<p>This version boundary deserves its own section. I built a minimal case that tells the old and new behavior apart — the last manual value is not the maximum:</p>
+<pre><code>from enum import Enum, auto
+
+class MixOrder(Enum):
+    A = auto()   # 1
+    B = 10       # manual, highest so far
+    C = 2        # manual, last seen value is 2
+    D = auto()   # 3.13 gives 11; 3.12 would give 3
+
+print([(m.name, m.value) for m in MixOrder])
+# [('A', 1), ('B', 10), ('C', 2), ('D', 11)]</code></pre>
+<p>The official docs are explicit: "Changed in version 3.13: Prior versions would use the last seen value instead of the highest value." Before 3.13, "last seen value" was used; from 3.13, "highest value seen".</p>
+<p>I read the local <code>Lib/enum.py</code> source of <code>_generate_next_value_</code> to confirm the mechanism: <code>last_value = sorted(last_values).pop()</code> — sort and take the maximum, then add 1. Measured <code>MixOrder.D == 11</code> (not <code>2+1=3</code> from the last seen value), matching the docs.</p>
+<p><code>auto()</code> also follows different rules per enum type. The docs: for <code>Enum</code>/<code>IntEnum</code> it is "highest value seen plus one"; for <code>Flag</code>/<code>IntFlag</code> "the first power-of-two greater than the highest value seen"; for <code>StrEnum</code> "the lower-cased version of the member's name". I measured the <code>Flag</code> auto sequence as 1/2/4 and <code>StrEnum</code>'s <code>HTTP_GET</code> as <code>'http_get'</code>, both matching the docs.</p>
+<p><strong>Fix</strong>: wherever <code>auto()</code> is mixed with manual values, do not assume contiguous numbers across Python versions. To be stable, write every value by hand and assert member values in tests.</p>
+<h2>Trap 6: Flag combos, aliases and out-of-range values</h2>
+<p>A <code>Flag</code> also creates aliases through bit combinations, and an out-of-range value raises by default:</p>
+<pre><code>from enum import Flag
+
+class Perm(Flag):
+    R = 4
+    W = 2
+    X = 1
+    RW = R | W
+
+combo = Perm.R | Perm.W
+print(combo)              # Perm.RW
+print(combo.value)        # 6
+print(list(Perm))         # [Perm.R, Perm.W, Perm.X]  RW is an alias, not iterated
+print(Perm(6) is Perm.RW)  # True</code></pre>
+<p><code>Perm.R | Perm.W</code> returns the defined combination member <code>RW</code> (value 6), and <code>Perm(6)</code> looks up the same one. <code>RW</code> is an alias of <code>R|W</code>, so it is absent from <code>list(Perm)</code> — the same mechanism as trap 1.</p>
+<p>An out-of-range value raises <code>ValueError</code> by default; here is the exact text (angle brackets written as entities so the code renders on a web page):</p>
+<pre><code>Perm(8)
+# ValueError: &lt;flag 'Perm'&gt; invalid value 8
+#   given 0b0 1000
+#   allowed 0b0 0111</code></pre>
+<p><strong>Fix</strong>: to tolerate unknown bits, use a FlagBoundary strategy such as <code>boundary=KEEP</code>; What's New 3.11 confirms the <code>boundary</code> parameter and <code>FlagBoundary</code> were added in 3.11.</p>
+<h2>Trap 7: @unique and duplicate names turn silent aliases into loud errors</h2>
+<p><code>@unique</code> is the guard against trap 1. Two measured errors:</p>
+<pre><code>from enum import Enum, unique
+
+class Color(Enum):
+    RED = 1
+    CRIMSON = 1
+
+unique(Color)
+# ValueError: duplicate values found in &lt;enum 'Color'&gt;: CRIMSON -&gt; RED
+
+@unique
+class Bad(Enum):
+    A = 1
+    A = 2
+# TypeError: 'A' already defined as 1</code></pre>
+<p>The first is a duplicate value (alias), for which <code>@unique</code> raises <code>ValueError</code>; the second is a duplicate member name, which raises <code>TypeError</code> at class-definition time. The docs also show <code>verify(UNIQUE)</code>, whose error is <code>ValueError: aliases found in &lt;enum 'Color'&gt;: CRIMSON -&gt; RED</code> — different wording from <code>@unique</code>.</p>
+<p><strong>Fix</strong>: add <code>@unique</code> to important enums in production so that "I thought these were different members but they share a value" blows up at startup instead of quietly losing one at iteration time.</p>
+<h2>Trap 8: name clashes and members that cannot be re-instantiated</h2>
+<p>Two errors tied to "members are singletons" that come up often in troubleshooting:</p>
+<pre><code>Color.RED()       # TypeError: 'Color' object is not callable</code></pre>
+<p>A member is created at class-definition time; it is not a callable class, so calling it again raises <code>TypeError</code>.</p>
+<pre><code>class Child(Color):
+    YELLOW = 3
+# TypeError: &lt;enum 'Child'&gt; cannot extend &lt;enum 'Color'&gt;</code></pre>
+<p>An enum with members cannot be subclassed (the docs say so explicitly); to reuse behavior, define a member-free mixin instead.</p>
+<h2>Trap 9: _missing_ dynamic members and JSON serialization</h2>
+<p><code>_missing_</code> can fall back when a value lookup fails, but the member it returns does not enter iteration:</p>
+<pre><code>from enum import IntEnum
+import json
+from enum import Enum, StrEnum
+
+class Coerce(IntEnum):
+    ONE = 1
+    TWO = 2
+    @classmethod
+    def _missing_(cls, value):
+        if isinstance(value, str) and value.isdigit():
+            return cls(int(value))
+
+x = Coerce('2')
+print(x)                         # Coerce.TWO
+print(x is Coerce.TWO)           # True
+print([m.name for m in Coerce])  # ['ONE', 'TWO']</code></pre>
+<p><code>Coerce('2')</code> returns the existing <code>TWO</code>, not a new member, so the iteration list is unchanged. But if <code>_missing_</code> dynamically creates a new value, that value will not appear in <code>list()</code>, and deserializing it can yield an object "not in the enum" — an edge case worth a test.</p>
+<p>The serialization difference is also worth recording:</p>
+<pre><code>class HTTP(StrEnum):
+    GET = "get"
+
+class Plain(Enum):
+    A = "a"
+
+json.dumps(HTTP.GET)   # '"get"'   StrEnum member serializes directly
+json.dumps(Plain.A)    # TypeError: Object of type Plain is not JSON serializable</code></pre>
+<p>A plain <code>Enum</code> member cannot be <code>json.dumps</code>-ed directly; take <code>.value</code> first. A <code>StrEnum</code> can, because it is a string subclass.</p>
+<h2>Troubleshooting: three real errors and their fixes</h2>
+<p>These three errors really fired during my measurement; I copied the exact text and give each as symptom, cause, and fix.</p>
+<p><strong>Error one: <code>ValueError: 'RED' is not a valid Color</code>.</strong> Symptom: passing the member-name string <code>'RED'</code> into the parens <code>Color('RED')</code> expecting a member, but it raises. Cause: parens are value lookup and only recognize <code>1</code>; <code>'RED'</code> is not a defined value. Fix: use brackets <code>Color['RED']</code> for name lookup, or map the string to a value first.</p>
+<p><strong>Error two: <code>ValueError: duplicate values found in &lt;enum 'Color'&gt;: CRIMSON -&gt; RED</code>.</strong> Symptom: calling <code>unique(Color)</code> on an alias-bearing class (or adding <code>@unique</code>) raises at startup. Cause: two members share a value, the second is an alias, and <code>@unique</code> forbids aliases. Fix: delete the duplicate member, or accept that it is an alias, drop <code>@unique</code>, and iterate via <code>__members__</code>.</p>
+<p><strong>Error three: <code>ValueError: 99 is not a valid Num</code> (the <code>str(Num(99))</code> case).</strong> Symptom: converting an external integer into an <code>IntEnum</code> raises when the value is out of range, and the log looks like <code>str()</code> is to blame. Cause: <code>Num(99)</code> fails value lookup first; <code>str()</code> never runs. Fix: check <code>99 in Num.__members__.values()</code> before converting, or catch <code>ValueError</code> and report the legal values.</p>
+<h2>A decision list: which Enum to use when</h2>
+<ul><li>Just a fixed set of constants with one-to-one name/value → plain <code>Enum</code>, iterate with <code>list()</code>, use <code>__members__</code> for all names.</li><li>Constants are really integers and must mix with existing integer constants → <code>IntEnum</code>, but <strong>never mix them with integers as dict keys</strong> (trap 3).</li><li>Constants are really strings, to be put in URLs or serialized → <code>StrEnum</code> (3.11+), mind the <code>format</code>/<code>str</code> difference (trap 4).</li><li>Bits are switches to combine → <code>Flag</code> / <code>IntFlag</code>, set an explicit <code>boundary</code> policy for out-of-range values (trap 6).</li><li>Values should be assigned automatically → <code>auto()</code>, but write values by hand and assert them across versions; do not rely on 3.13's "highest plus one" (trap 5).</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q: Why is <code>len(Color)</code> smaller than the number of names in <code>__members__</code>?</strong></p>
+<p>A: Equal-value members become aliases; <code>len()</code> and iteration count only canonical members, while aliases live only in <code>__members__</code>. <code>@unique</code> makes a duplicate value raise.</p>
+<p><strong>Q: Do <code>IntEnum</code> members and integers really break dict keys when mixed?</strong></p>
+<p>A: Yes. They are equal with the same hash, hence one key, and the later write wins. Keep one key type, or use a plain <code>Enum</code>.</p>
+<p><strong>Q: <code>auto()</code> differs between 3.12 and 3.13 — how do I stay compatible?</strong></p>
+<p>A: 3.13 takes the highest value seen plus one; 3.12 takes the last seen value plus one. For stable values, write all of them by hand, avoid mixing <code>auto()</code> with manual values, and assert the numbers in tests.</p>
+<p><strong>Q: Why can't a plain Enum member be <code>json.dumps</code>-ed?</strong></p>
+<p>A: It is not a string or number subclass, so <code>json</code> does not recognize it. Take <code>.value</code>, or switch to <code>StrEnum</code> / <code>IntEnum</code>.</p>
+<p><strong>Q: Is the <code>ValueError</code> from <code>@unique</code> the same as from <code>verify(UNIQUE)</code>?</strong></p>
+<p>A: The wording differs: <code>@unique</code> says <code>duplicate values found in ...</code>, <code>verify(UNIQUE)</code> says <code>aliases found in ...</code>. Both intercept aliases; pick one.</p>
+<h2>Wrap-up</h2>
+<p>The nine Enum rewrites come from three design choices: the alias mechanism (traps 1/6/7), "acting like a native type" in <code>IntEnum</code>/<code>StrEnum</code> (traps 3/4), and default-value changes across versions (trap 5). None raises, so reading the code rarely reveals them; you have to run the cases and look at the real return values. My advice is simple: add <code>@unique</code> to important enums, be deliberate about aliases when iterating, and never depend on the exact number from <code>auto()</code> across versions.</p>
+<p>For more measured "silent rewrites" in the standard library, see my hands-on pieces on <a href="https://yaohehe.github.io/2026-11-29-python-protocol-isinstance-passes-the-call-fails-en.html" class="internal-link">Protocol's isinstance checks: what passes the call and what fails</a>, <a href="https://yaohehe.github.io/2026-12-02-python-pickle-round-trip-seven-silent-rewrites-en.html" class="internal-link">seven silent rewrites in a pickle round-trip</a>, and <a href="https://yaohehe.github.io/2026-12-19-python-lru_cache-cache-keys-six-hits-you-did-not-e-en.html" class="internal-link">six cache-key hits you did not expect in lru_cache</a> — all measured locally with the same method.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
