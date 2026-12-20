@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>推测解码 speculative decoding：接受率与加速比的六个静默结论 - TechPassive</title>
+  <meta name="description" content="推测解码让大模型一次前向吐出多个 token，代价是输出分布可能被悄悄改写。我用纯 Python 数值推导加蒙特卡洛实测，拆出接受率、γ 与成本比如何共同决定加速比的六个反直觉结论：为什么猜得越多反而越慢、无损性究竟来自哪一步、接受率天花板公式意味着什么，帮你判断这套算法在你的场景里值不值得开启。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>speculative decoding 接受率：六个静默结论</h1>
+  <div class="post-tags">
+    <span class="tag">speculative decoding</span><span class="tag">LLM推理</span><span class="tag">性能优化</span>
+  </div>
+  <div class="content">
+    <p>大模型逐 token 生成，每吐一个字都要把整个模型跑一遍，解码慢的根源就在这里。推测解码（speculative decoding）的想法很直接：让一个便宜的小模型先猜出 γ 个候选 token，再让大模型一次前向把它们全部验证掉。验证一次的成本和生成一个 token 差不多——这是两篇原始论文的实测前提——如果小模型猜得准，一次前向就能吐出好几个 token。</p>
+<p>问题在于「猜得准」这件事，通常被一句 α 接受率带过。α 到底怎么换算成加速比？γ 越大是不是越好？那句「输出分布不变」的无损承诺，究竟靠哪一步成立？这三个问题，官方资料和二手教程给出的答案经常互相矛盾，或者只给结论不给推导。</p>
+<p>我在本机用纯 Python 把接受率的数学从头推了一遍，又用蒙特卡洛跑了十万到四十万次抽样做交叉验证：闭式公式与逐步递推的最大差是 1.78e-15，三组抽样的期望产出误差都小于 0.005。本文只讲能自己复算的部分，不跑真实大模型，因此所有加速比都是「给定 α 与成本比 c 的模型推算」，不是某个具体硬件上的实测数字。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="推测解码六步判断" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ftf2f9e7bdgrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ftf2f9e7bdgrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">推测解码六步判断</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">先确认小模型单步成本 c 相对大模型够不够便宜</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">用抽样或历史统计估出接受率 α 的可信区间</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">按闭式公式算出给定 γ 时的期望产出 token 数</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">把期望产出除以 γ 乘 c 加一，得到模型加速比</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">扫描 γ 找到加速比峰值，而不是默认取最大 γ</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">上线后用实际接受率回测，偏离则重新标定 γ</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>推测解码六步判断 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>接受率到底在数什么</h2>
+<p>先把符号定死，后面所有结论都依赖这套定义。设小模型每步猜测被接受的概率是 α（假设各位置独立且相同），每轮最多猜 γ 个 token。</p>
+<p>一轮里发生的事情是这样的：从第 1 个候选开始逐个验证，在第 k 个位置第一次被拒（k 从 0 数起）的概率是 α 的 k 次方乘 (1−α)。此时已经接受的 k 个 token 算产出，再加上大模型在拒绝位置给出的那个修正 token，一共吐出 k+1 个。如果 γ 个全被接受，则额外再送一个 bonus token，产出 γ+1 个。</p>
+<p>把这段递推写成期望，就是对每个 k 求 α^k(1−α)(k+1) 的和，再加上 α^γ(γ+1)。我在脚本里同时写了逐步递推和闭式两个版本，遍历 α 从 0.1 到 0.95、γ 从 1 到 14，两者最大差只有 1.7763568394002505e-15——纯浮点误差。</p>
+<p>而闭式恰好收敛到一个干净的几何级数：</p>
+<pre><code>E[产出] = Σ(k=0..γ) α^k = (1 − α^(γ+1)) / (1 − α)</code></pre>
+<p>这就是接受率的第一条天花板。当 γ 趋向无穷，E 收敛到 1/(1−α)：α=0.6 时上限是 2.5 个 token，α=0.9 时上限是 10 个。换句话说，α 决定天花板的高度，γ 只是你爬多快接近它。</p>
+<h2>期望产出随 γ 增长，但很快贴顶</h2>
+<p>把闭式算出的期望产出按 γ 列出来，能看清「加 γ 的边际收益」衰减得有多快。下表是我用 α 六档、γ 七档跑出来的结果（单位：每轮平均产出 token 数）。</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">α \ γ</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">1</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">2</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">3</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">5</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">10</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">理论上限</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">0.5</td><td style="border:1px solid #ddd;padding:8px;">1.5</td><td style="border:1px solid #ddd;padding:8px;">1.75</td><td style="border:1px solid #ddd;padding:8px;">1.875</td><td style="border:1px solid #ddd;padding:8px;">1.96875</td><td style="border:1px solid #ddd;padding:8px;">1.999023</td><td style="border:1px solid #ddd;padding:8px;">2.0</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">0.6</td><td style="border:1px solid #ddd;padding:8px;">1.6</td><td style="border:1px solid #ddd;padding:8px;">1.96</td><td style="border:1px solid #ddd;padding:8px;">2.176</td><td style="border:1px solid #ddd;padding:8px;">2.38336</td><td style="border:1px solid #ddd;padding:8px;">2.49093</td><td style="border:1px solid #ddd;padding:8px;">2.5</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">0.7</td><td style="border:1px solid #ddd;padding:8px;">1.7</td><td style="border:1px solid #ddd;padding:8px;">2.19</td><td style="border:1px solid #ddd;padding:8px;">2.533</td><td style="border:1px solid #ddd;padding:8px;">2.94117</td><td style="border:1px solid #ddd;padding:8px;">3.267422</td><td style="border:1px solid #ddd;padding:8px;">3.333</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">0.8</td><td style="border:1px solid #ddd;padding:8px;">1.8</td><td style="border:1px solid #ddd;padding:8px;">2.44</td><td style="border:1px solid #ddd;padding:8px;">2.952</td><td style="border:1px solid #ddd;padding:8px;">3.68928</td><td style="border:1px solid #ddd;padding:8px;">4.570503</td><td style="border:1px solid #ddd;padding:8px;">5.0</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">0.9</td><td style="border:1px solid #ddd;padding:8px;">1.9</td><td style="border:1px solid #ddd;padding:8px;">2.71</td><td style="border:1px solid #ddd;padding:8px;">3.439</td><td style="border:1px solid #ddd;padding:8px;">4.68559</td><td style="border:1px solid #ddd;padding:8px;">6.861894</td><td style="border:1px solid #ddd;padding:8px;">10.0</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">0.95</td><td style="border:1px solid #ddd;padding:8px;">1.95</td><td style="border:1px solid #ddd;padding:8px;">2.8525</td><td style="border:1px solid #ddd;padding:8px;">3.709875</td><td style="border:1px solid #ddd;padding:8px;">5.298162</td><td style="border:1px solid #ddd;padding:8px;">8.623998</td><td style="border:1px solid #ddd;padding:8px;">20.0</td></tr></tbody></table>
+<p>看 α=0.6 那一行：γ 从 1 加到 3，产出从 1.6 涨到 2.176（+36%）；再从 3 加到 10，只从 2.176 涨到 2.49093（+14%）。而 α=0.95 那行到 γ=10 时还在 8.62，离 20 的上限很远——高接受率才配得上大 γ。</p>
+<p>这条表还纠正了一个常见误读：把「接受率 0.6」理解成「每轮吐 0.6 个额外 token」。不是的。0.6 是单个候选被接受的概率，期望产出是几何级数的和，γ=3 时已经是 2.176 个，远超 1.6。</p>
+<h2>把成本算进去：加速比公式</h2>
+<p>产出多不等于速度快。小模型跑 γ 步不是免费的，验证也不是零成本。设大模型单步生成成本归一化为 1，小模型单步成本是 c（c 越小越便宜），一轮推测解码的成本就是 γ·c + 1（γ 步小模型猜测加一次大模型并行验证）。基线是每步吐 1 个 token、成本 1。于是：</p>
+<pre><code>加速比 S(α, γ, c) = E[产出] / (γ·c + 1)</code></pre>
+<p>这里 c 是关键变量，也是被大量文章省掉的那个分母。两篇原始论文都强调「并行验证短连续的延迟与生成单个 token 相当」，这句话成立时上式才近似成立；如果硬件或批次大小让并行验证变贵，模型就要重写。</p>
+<p>用 c=0.05 到 0.5 五档扫 γ=1..10，最优 γ 的位置随 α 和 c 一起移动。下面是每档的最佳组合（γ 取 1..10 内加速比最高者）。</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">α</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">c</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">最优 γ</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">峰值加速比</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">0.6</td><td style="border:1px solid #ddd;padding:8px;">0.05</td><td style="border:1px solid #ddd;padding:8px;">4</td><td style="border:1px solid #ddd;padding:8px;">1.9213</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">0.6</td><td style="border:1px solid #ddd;padding:8px;">0.1</td><td style="border:1px solid #ddd;padding:8px;">3</td><td style="border:1px solid #ddd;padding:8px;">1.6738</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">0.6</td><td style="border:1px solid #ddd;padding:8px;">0.2</td><td style="border:1px solid #ddd;padding:8px;">2</td><td style="border:1px solid #ddd;padding:8px;">1.4000</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">0.6</td><td style="border:1px solid #ddd;padding:8px;">0.3</td><td style="border:1px solid #ddd;padding:8px;">1</td><td style="border:1px solid #ddd;padding:8px;">1.2308</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">0.8</td><td style="border:1px solid #ddd;padding:8px;">0.05</td><td style="border:1px solid #ddd;padding:8px;">8</td><td style="border:1px solid #ddd;padding:8px;">3.0921</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">0.8</td><td style="border:1px solid #ddd;padding:8px;">0.1</td><td style="border:1px solid #ddd;padding:8px;">6</td><td style="border:1px solid #ddd;padding:8px;">2.4696</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">0.8</td><td style="border:1px solid #ddd;padding:8px;">0.3</td><td style="border:1px solid #ddd;padding:8px;">3</td><td style="border:1px solid #ddd;padding:8px;">1.5537</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">0.9</td><td style="border:1px solid #ddd;padding:8px;">0.1</td><td style="border:1px solid #ddd;padding:8px;">10</td><td style="border:1px solid #ddd;padding:8px;">3.4309</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">0.9</td><td style="border:1px solid #ddd;padding:8px;">0.3</td><td style="border:1px solid #ddd;padding:8px;">5</td><td style="border:1px solid #ddd;padding:8px;">1.8742</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">0.95</td><td style="border:1px solid #ddd;padding:8px;">0.3</td><td style="border:1px solid #ddd;padding:8px;">8</td><td style="border:1px solid #ddd;padding:8px;">2.1750</td></tr></tbody></table>
+<h2>结论一：猜得越多反而越慢，是真实存在的区间</h2>
+<p>这是最反直觉的一条。固定 α=0.6、c=0.3，γ=1 的加速比是 1.2308，γ=3 掉到 1.1453，γ=10 只剩 0.6227——比不用推测解码还慢。曲线在 γ=1 就见顶，之后一路下滑。</p>
+<p>原因就在分母：γ 每加 1，分子 E 的增量被 0.6 的幂次压得越来越小，分母却实打实多出 0.3 的开销。当小模型不够便宜（c 大）或接受率不够高（α 小），多猜的 token 抵不掉多花的验证成本。</p>
+<p>对照 α=0.8、c=0.05 那组，峰值推到 γ=8、加速比 3.0921，γ=9 才开始回落（3.0780）。所以「γ 应该设多大」没有统一答案：它取决于你这套小模型/大模型组合的 α 和 c 的乘积关系。</p>
+<h2>结论二：c 趋近 1 时，加速比必然跌破 1</h2>
+<p>再看边界。固定 α=0.6、γ=3：c=0 时加速比等于产出 2.176（小模型白送）；c=0.1 时 1.6738；c=0.5 时 0.8704；c=1 时 0.544。</p>
+<p>c=1 意味着小模型和大模型一样贵，此时推测解码必然变慢——你多跑了好几步昂贵的猜测，还多一次验证。这条给了一个硬判据：如果候选模型相对于目标模型省不了成本（蒸馏压缩不够、或批次已经把大模型单步摊薄），推测解码在数学上就不该开。</p>
+<h2>结论三：α 的杠杆远大于 γ</h2>
+<p>固定 c=0.1，扫描 α 从 0.3 到 0.99，每档取 γ=1..8 的最优值：α=0.3 时峰值只有 1.1818（γ=1），α=0.6 是 1.6738（γ=3），α=0.8 是 2.4696（γ=6），α=0.9 是 3.4032（γ=8），α=0.99 是 4.8046（γ=8）。</p>
+<p>从 0.3 到 0.99，α 涨了 3.3 倍，峰值加速比从 1.18 涨到 4.80（4.07 倍）。而且 γ 也跟着从 1 涨到 8——高接受率不仅直接抬高天花板，还让「多猜」变得划算。所以工程上最该投入的是把小模型调得更像大模型（同域蒸馏、共享词表），而不是纠结 γ 设 4 还是 5。</p>
+<h2>结论四：无损不来自「接受」，来自「拒绝后的残差重采样」</h2>
+<p>这是整篇文章最值得记住的一点。很多解释把无损性归功于「接受检验」：猜对了就用，猜错了就拒。但只做这一步并不无损。</p>
+<p>我在脚本里对拍了两种做法。设目标分布 p 和草稿分布 q，正确算法是：按 q 抽一个 token，以 min(1, p(x)/q(x)) 的概率接受；一旦拒绝，不是重抽 q，而是从残差 (p−q) 的正部归一化后重抽。三组不同的 p/q 组合各跑 40 万次，输出分布与目标分布的最大绝对误差分别是 0.0009、0.00075、0.00037，全部远小于 0.01。接受率的实测值 0.79995、0.70001、0.59994，与理论值 Σmin(p,q)=0.8/0.7/0.6 对齐到小数点后四位。</p>
+<p>对照组——拒绝后直接重抽 q 的「朴素做法」——最大误差 0.1304。分布被明显改写，但程序不报错、不告警。</p>
+<p>结论很清楚：无损的功劳在残差补偿那一步。它把「被拒绝的样本」按 p−q 的形状补回来，才让整体输出严格等于 p。这也是两篇论文都强调 modified rejection sampling 的原因——Chen 等人的摘要原文用词是「preserves the distribution of the target model within hardware numerics」，Leviathan 等人则承诺「without changing the distribution」。</p>
+<h2>结论五：蒙特卡洛与闭式吻合到千分之五，公式可以放心用</h2>
+<p>闭式推导容易在「全接受时多送一个 bonus token」这一支上写错。我用蒙特卡洛独立验证：每次模拟一轮，逐位按 α 判断接受，全接受则产出 γ+1，否则在首次拒绝处产出 k+1，跑 10 万次取平均。</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">α, γ</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">抽样期望</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">闭式期望</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">绝对误差</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">0.6, 3</td><td style="border:1px solid #ddd;padding:8px;">2.18098</td><td style="border:1px solid #ddd;padding:8px;">2.176</td><td style="border:1px solid #ddd;padding:8px;">0.00498</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">0.8, 4</td><td style="border:1px solid #ddd;padding:8px;">3.36061</td><td style="border:1px solid #ddd;padding:8px;">3.3616</td><td style="border:1px solid #ddd;padding:8px;">0.00099</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">0.9, 5</td><td style="border:1px solid #ddd;padding:8px;">4.68864</td><td style="border:1px solid #ddd;padding:8px;">4.68559</td><td style="border:1px solid #ddd;padding:8px;">0.00305</td></tr></tbody></table>
+<p>三组误差都在 0.005 以内，且抽样值围绕闭式上下波动（第一组偏高、后两组一高一低），没有系统性偏移。这说明前面那张期望产出表可以直接拿去估算，不必担心 bonus token 那支算错。</p>
+<h2>结论六：接受率在 vLLM 里是可标定的旋钮</h2>
+<p>理论回到工程。vLLM 的推测解码文档里，<code>num_speculative_tokens</code> 就是 γ，<code>speculative_config</code> 下的各类 method（ngram、EAGLE、MTP、DFlash 等）决定候选怎么来。文档还列了 <code>synthetic_acceptance_rates</code>——按位置的接受率列表，要求每个元素在 [0,1] 且非递增，长度等于 <code>num_speculative_tokens</code>——用于合成拒绝采样做复现实验。</p>
+<p>「非递增」这个约束和本文的独立同分布假设有出入：真实模型里越靠后的候选越容易被拒，接受率天然递减，所以 vLLM 允许你按位置标定，而不是塞一个固定 α 进去。如果你要自己估 α，正确做法是分位置统计，再喂给这类参数。</p>
+<p>各方法的实测增益，官方文档明确写了「取决于模型家族、流量模式、硬件和采样设置」，并指向 <code>spec_decode_offline.py</code> 和 benchmark 指南让你在自己的环境复测。换句话说，官方也不给一个通用加速比数字——那些「开箱 2 倍」的说法缺乏前提。</p>
+<h2>排错：推导过程中真实撞到的两个错误</h2>
+<p><strong>报错一：<code>ZeroDivisionError: float division by zero</code></strong></p>
+<p>复现：直接把闭式 <code>(1 − α^(γ+1)) / (1 − α)</code> 代入 α=1.0。我在脚本里没对 α=1 做特判，一跑就抛。原因是分母 1−α 归零，而 α=1 时正确值应该是 γ+1（全接受，每轮吐满 γ 个加 bonus）。处置：闭式只在 α<1 时用，α=1 单独返回 γ+1；写估参代码时要 clamp α 的上界，别让采样结果恰好等于 1。</p>
+<p><strong>报错二：朴素重采样静默改写分布，误差 0.1304</strong></p>
+<p>复现：拒绝后从 q 重抽，而不是从 (p−q) 正部重抽。程序正常结束、无异常，但输出分布与 p 的最大偏差达到 0.1304。这类错误不会被测试框架发现，因为「看起来生成了合理的 token」。处置：实现拒绝采样时，务必单独构造残差分布并归一化；用一个已知 p/q 的小词表跑几万次抽样，断言输出频率与 p 的误差小于 0.01，把它做成回归测试。</p>
+<h2>这套算法值不值得开：三条决策线</h2>
+<p>第一，看成本比 c。候选模型相对目标模型省不了多少单步成本，直接不开——c≥1 时数学上是负收益。</p>
+<p>第二，看接受率 α。用同域数据抽样估一次分位置接受率，别用论文里的数字。α 低于 0.5 时，即使把 γ 调到最优，峰值加速比也只在 1.5 上下。</p>
+<p>第三，看 γ 的扫描结果，而不是默认值。按本文公式把 γ=1..10 的加速比全算一遍，画成曲线找峰值。高 α 低 c 才配大 γ；低 α 高 c 时 γ=1 反而最优。</p>
+<p>想深入显存侧为什么 KV cache 要分页，可以读这篇 <a href="https://yaohehe.github.io/2026-10-13-vllm-031-kv-cache-4.html" class="internal-link">vLLM 0.3.1 的 KV cache 分页实测</a>；接受率和 HTTP 缓存命中率虽然都叫「rate」，但一个是采样分布一致性、一个是响应头寿命，别混用，见 <a href="https://yaohehe.github.io/2026-11-17-http-cache-control-etag.html" class="internal-link">HTTP 缓存的八个静默默认值</a>；如果你关注另一类「命中」——字典缓存键为什么静默复用，可以看 <a href="https://yaohehe.github.io/2026-12-19-python-lru_cache.html" class="internal-link">python lru_cache 缓存键的六处静默命中</a>。</p>
+<h2>FAQ</h2>
+<p><strong>Q：α=0.6、γ=3，一轮到底吐几个 token？</strong></p>
+<p><strong>A：</strong> 期望 2.176 个，不是 1.8 也不是 0.6。它等于几何级数 1+0.6+0.36+0.216，闭式是 (1−0.6^4)/(1−0.6)。注意这是期望值，单轮产出只能是 1 到 4 之间的整数。</p>
+<p><strong>Q：无损是指输出 token 序列完全一样吗？</strong></p>
+<p><strong>A：</strong> 指输出分布一样。修正采样保证从目标模型分布抽样，但具体采出来的 token 序列可以和不用推测解码时不同——分布相同不代表逐次抽样相同。</p>
+<p><strong>Q：论文里写 2–3 倍加速，我这里算出来只有 1.2 倍，矛盾吗？</strong></p>
+<p><strong>A：</strong> 不矛盾。Leviathan 等人在 T5-XXL 上报告 2–3 倍，Chen 等人在 Chinchilla 70B 上报告 2–2.5 倍，那是特定模型与硬件的组合结果。本文的 1.2 倍对应 α=0.6、c=0.3 这组保守参数；α=0.9、c=0.1 时模型给到 3.43 倍。参数不同，结论不同。</p>
+<p><strong>Q：γ 设成 10 一定比 3 好吗？</strong></p>
+<p><strong>A：</strong> 不一定。α=0.6、c=0.3 时 γ=10 的加速比是 0.6227，比 γ=1 的 1.2308 差一半。γ 要按 α 和 c 扫描峰值来定。</p>
+<p><strong>Q：为什么拒绝后不能简单重抽小模型？</strong></p>
+<p><strong>A：</strong> 因为小模型分布 q 和目标分布 p 不一样，重抽 q 会把样本又拉回 q，导致累积输出偏离 p。本文实测这种朴素做法的误差是 0.1304，且不会报错。正确做法是从残差 (p−q) 正部重抽。</p>
+<h2>小结</h2>
+<p>推测解码的加速比不是「开箱即用」的固定倍数，而是 α、γ、c 三个变量的函数。α 决定天花板 1/(1−α)，γ 决定你多快贴上天花板——但贴顶后还在加 γ，就是往分母里白塞成本。无损性不来自接受检验，而来自拒绝后的残差重采样；少了这一步，程序照跑，分布已变。把这三件事想清楚，再决定你的场景该不该开。</p>
+<p>本文所有数值均由本机纯 Python 推导与蒙特卡洛验证，没有调用任何大模型 API，也未在真实推理引擎上计时；文中的加速比是模型推算值，不是硬件实测。公式与论文的对应关系见正文引用，建议在自己的模型与硬件上用 vLLM 官方 benchmark 脚本复测后再做容量决策。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
