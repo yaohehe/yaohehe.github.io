@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python json dumps: 7 Silent Rewrites in a Round-Trip - TechPassive</title>
+  <meta name="description" content="json.dumps escapes CJK, accepts NaN, rewrites True to true, and emits duplicate keys. I tested seven silent rewrites on CPython 3.13 and Node 22, with errors and fixes.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>Python json dumps: 7 Silent Rewrites in a Round-Trip</h1>
+  <div class="post-tags">
+    <span class="tag">python</span><span class="tag">json</span><span class="tag">serialization</span>
+  </div>
+  <div class="content">
+    <p>When Python and JavaScript exchange data as JSON, the Python side runs <code>json.dumps</code>, nothing raises, the file gets written — and then the other side either fails to parse or silently receives different data. I tested this handoff on three runtimes: CPython 3.13.14 on Windows 11, Python 3.12.14, and Node v22.23.4, recording every silent rewrite the <code>json</code> module makes in both directions — write and read. Chinese text gets escaped, lone surrogates explode one step later, NaN — a value that does not exist in RFC 8259 — is accepted by default in both directions, True keys become strings, and <code>dumps</code> can even emit duplicate keys by itself. Seven rewrite points, five real error messages, one copy-paste fix for each.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="One JSON handoff in six steps" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ftd267a50agrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ftd267a50agrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">One JSON handoff in six steps</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">I build a dict with CJK text and a set</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">json.dumps escapes by default and rejects the set</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">ensure_ascii off makes the file write fail</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">JavaScript JSON.parse reads the file</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">NaN and duplicate keys diverge on both sides</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">I check the handoff with a seven-item list</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>One JSON handoff in six steps · diagram drawn from this article</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#F7DF1E" role="img" aria-label="Javascript" style="flex:none;"><path d="M0 0h24v24H0V0zm22.034 18.276c-.175-1.095-.888-2.015-3.003-2.873-.736-.345-1.554-.585-1.797-1.14-.091-.33-.105-.51-.046-.705.15-.646.915-.84 1.515-.66.39.12.75.42.976.9 1.034-.676 1.034-.676 1.755-1.125-.27-.42-.404-.601-.586-.78-.63-.705-1.469-1.065-2.834-1.034l-.705.089c-.676.165-1.32.525-1.71 1.005-1.14 1.291-.811 3.541.569 4.471 1.365 1.02 3.361 1.244 3.616 2.205.24 1.17-.87 1.545-1.966 1.41-.811-.18-1.26-.586-1.755-1.336l-1.83 1.051c.21.48.45.689.81 1.109 1.74 1.756 6.09 1.666 6.871-1.004.029-.09.24-.705.074-1.65l.046.067zm-8.983-7.245h-2.248c0 1.938-.009 3.864-.009 5.805 0 1.232.063 2.363-.138 2.711-.33.689-1.18.601-1.566.48-.396-.196-.597-.466-.83-.855-.063-.105-.11-.196-.127-.196l-1.825 1.125c.305.63.75 1.172 1.324 1.517.855.51 2.004.675 3.207.405.783-.226 1.458-.691 1.811-1.411.51-.93.402-2.07.397-3.346.012-2.054 0-4.109 0-6.179l.004-.056z"/></svg><span>Javascript</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">Technologies referenced · icons from Simple Icons (CC0)</figcaption></figure><h2>1. The first default: ensure_ascii escapes everything non-ASCII</h2>
+<p><code>json.dumps({'名': '值'})</code> with no arguments returns <code>'{"\u540d": "\u503c"}'</code>:</p>
+<pre><code>import json
+print(json.dumps({'名': '值'}))                     # {"\u540d": "\u503c"}
+print(json.dumps({'名': '值'}, ensure_ascii=False))  # {"名": "值"}</code></pre>
+<p>The same payload is 20 bytes on disk with the default and 14 bytes with <code>ensure_ascii=False</code> — about 43% more for nothing. Emoji is worse: <code>'🚀'</code> becomes <code>"\ud83d\ude80"</code>, a UTF-16 surrogate-pair escape. The output is still valid JSON, so reviews, diffs, and logs all look fine — it is just unreadable to humans, unsearchable by Chinese keywords, and larger than it needs to be.</p>
+<p>This is the first default of <code>dumps</code>: <code>ensure_ascii=True</code>. To keep the file readable, two things must happen together:</p>
+<pre><code>with open('data.json', 'w', encoding='utf-8') as f:
+    json.dump(obj, f, ensure_ascii=False)</code></pre>
+<p><code>ensure_ascii=False</code> only controls the string content; which encoding hits the disk is decided by <code>open()</code> — that layer is dissected in section 7.</p>
+<h2>2. Lone surrogates pass dumps and explode one step later</h2>
+<p><code>ensure_ascii=False</code> has a delayed-explosion side effect. When a string contains a lone surrogate (say, a hand-assembled <code>'\ud800'</code>):</p>
+<pre><code>json.dumps('\ud800')                          # '"\\ud800"' valid round-trip by default
+s = json.dumps('\ud800', ensure_ascii=False)  # the raw surrogate stays in the str
+s.encode('utf-8')                             # UnicodeEncodeError fires here</code></pre>
+<p>The exact message: <code>UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 1: surrogates not allowed</code>. Note where it fires: not in <code>dumps</code>, but in <code>.encode()</code>, <code>f.write()</code>, or <code>socket.send()</code> — wherever bytes are actually touched. Under the default <code>ensure_ascii=True</code> the same string stays legal the whole way through (escaped as <code>"\ud800"</code>), and <code>loads</code> reads the lone surrogate right back. Where surrogates come from and how to clean them is the subject of my piece on <a href="https://yaohehe.github.io/2026-11-25-python-default-encoding-six-defaults-in-one-proces-en.html" class="internal-link">Python's default encodings</a>; the division of labor is what matters here: json does not guarantee byte safety, the encoding layer does.</p>
+<h2>3. NaN and Infinity: values RFC 8259 does not define, accepted both ways</h2>
+<p>The clearest case of "invalid but green lights everywhere in Python" is three special floats:</p>
+<pre><code>json.dumps([float('nan'), float('inf'), float('-inf')])
+# '[NaN, Infinity, -Infinity]'
+json.loads('[NaN, Infinity, -Infinity]')
+# [nan, inf, -inf]  parses back with zero complaints</code></pre>
+<p><code>NaN</code>, <code>Infinity</code>, and <code>-Infinity</code> are not legal values in RFC 8259 — the JSON number grammar has no such tokens. Yet Python's <code>dumps</code> writes them and <code>loads</code> reads them by default; only <code>allow_nan=False</code> raises <code>ValueError: Out of range float values are not JSON compliant: nan</code>. I cross-checked on Node v22.23.4: <code>JSON.parse('[NaN]')</code> throws <code>SyntaxError: Unexpected token 'N', "[NaN]" is not valid JSON</code>. A JSON file Python calls valid is a syntax error in JavaScript. To intercept on the Python side, the <code>parse_constant</code> hook catches all three values so you can handle or reject them.</p>
+<h2>4. Key rewriting: int, True, and None all become strings, and the round-trip is not reversible</h2>
+<p><code>dumps</code> has exactly one path for dict keys: everything becomes a string.</p>
+<pre><code>json.dumps({1.5: 'b', None: 'c', True: 'd'})
+# '{"1.5": "b", "null": "c", "true": "d"}'</code></pre>
+<p>Two facts deserve their own paragraphs.</p>
+<p>First, the dict collapses before json ever runs. <code>{1: 'a', True: 'd'}</code> has <code>len()</code> of 1 — in Python, <code>True == 1</code> with the same hash, so a dict cannot hold both keys. So "True keys get rewritten by json" splits into two cases: alone, <code>json.dumps({True: 'd'})</code> gives <code>'{"true": "d"}'</code>; mixed with 1, the key has already collapsed to 1 and lands as <code>"1"</code>.</p>
+<p>Second, the round-trip is not reversible. <code>json.loads(json.dumps({True: 'd'}))</code> returns <code>{'true': 'd'}</code> — the key went from bool to str. Tuples are the same: <code>dumps</code> writes them as arrays, <code>loads</code> reads back lists, and the type information is gone for good.</p>
+<h2>5. The most expensive one: dumps can emit duplicate keys all by itself</h2>
+<p>This is the costliest finding of the whole test run. A dict can legally hold both <code>1</code> and <code>'1'</code> (int and str never collapse):</p>
+<pre><code>d = {'1': 'first', 1: 'second'}
+json.dumps(d)
+# '{"1": "first", "1": "second"}'   the same key written twice</code></pre>
+<p><code>json.dumps</code> raises nothing when key rewriting creates a collision; it happily produces JSON with a duplicate key. Every mainstream parser then applies silent last-wins: Python's <code>loads</code> leaves only <code>{'1': 'second'}</code>, and I cross-checked <code>JSON.parse('{"a":1,"a":2}')</code> on Node — also <code>{"a":2}</code>. The value <code>'first'</code> becomes permanently unreachable on the other side of the handoff, with no error anywhere in between. <code>1.0</code> with <code>'1.0'</code>, or <code>True</code> with <code>'true'</code>, build the same collision.</p>
+<p>Duplicate keys on the read side are equally silent: <code>json.loads('{"a": 1, "a": 2}')</code> returns <code>{'a': 2}</code> with zero warnings. There is exactly one way to detect them — <code>object_pairs_hook</code>:</p>
+<pre><code>def no_dupes(pairs):
+    seen = set()
+    for k, _ in pairs:
+        if k in seen:
+            raise ValueError('duplicate key: ' + k)
+        seen.add(k)
+    return dict(pairs)
+
+json.loads(raw, object_pairs_hook=no_dupes)</code></pre>
+<h2>6. Numbers: floats round-trip exactly, big integers survive Python but not JavaScript</h2>
+<p>Python writes floats with repr's shortest round-trip algorithm, so <code>json.dumps(0.1 + 0.2)</code> outputs <code>0.30000000000000004</code>, and reading it back equals the original; <code>2.675</code> lands unchanged. For exact decimal handling, <code>parse_float=Decimal</code> catches everything in one line. Big integers are Python's strength: 9007199254740993 survives <code>dumps</code> plus <code>loads</code> with strict equality; the same literal through Node's <code>JSON.stringify(9007199254740993)</code> comes out as <code>9007199254740992</code> — one unit silently lost once past the JS safe-integer range. In a cross-language handoff, an integer that is perfectly correct on the Python side has already changed by the time the JS consumer reads it.</p>
+<p>Type downgrade has one more silent channel: the <code>default</code> hook. <code>json.dumps({'s': {1, 2}})</code> raises <code>TypeError: Object of type set is not JSON serializable</code>, while <code>default=str</code> rescues everything — at the price of the set becoming the string <code>"{1, 2}"</code> and Decimal becoming <code>"0.1"</code>, all of which read back as str. <code>default=str</code> is a tourniquet, not a fix; using it signs a contract that says "type information abandoned".</p>
+<h2>7. json.load and encoding: delegated to open(), with binary mode the one exception</h2>
+<p><code>json.load(fp)</code> does no byte decoding itself — it consumes whatever <code>fp.read()</code> hands over, so the encoding is whatever <code>open()</code> decided. I tested three files in a clean environment (no PYTHONUTF8 or similar variables, locale cp936):</p>
+<ul><li>A UTF-8 JSON file opened in text mode with defaults: <code>UnicodeDecodeError: 'gbk' codec can't decode byte 0x8d in position 4: illegal multibyte sequence</code></li><li>A UTF-16 JSON file opened in text mode with defaults: <code>UnicodeDecodeError: 'gbk' codec can't decode byte 0xff in position 0: illegal multibyte sequence</code> — even the BOM fails</li><li>The same UTF-16 file in binary mode: <code>json.load(open('u16.json', 'rb'))</code> returns <code>{'名': '值'}</code> directly</li></ul>
+<p>That third line is the one exception in the json module: in binary mode, <code>loads</code> sniffs UTF-8/16/32 from the BOM and null-byte patterns and decodes by itself. Compare this with the <a href="https://yaohehe.github.io/2026-12-18-tomllib-vs-configparser-12-silent-rewrites-en.html" class="internal-link">12 silent rewrites of TOML and configparser</a>: all three "read config" modules behave differently — tomllib demands binary mode, configparser silently skips broken files, and json.load depends on the mode you hand it.</p>
+<h2>8. Troubleshooting: five real errors and how to fix them</h2>
+<p><strong>Error 1: <code>TypeError: Object of type set is not JSON serializable</code></strong></p>
+<p>Cause: sets, frozensets, datetimes, Decimals — types with no JSON counterpart. Fix: convert explicitly where you can — <code>sorted(s)</code>, <code>isoformat()</code>, <code>str(d)</code> — instead of throwing <code>default=str</code> at it and downgrading types silently.</p>
+<p><strong>Error 2: <code>ValueError: Out of range float values are not JSON compliant: nan</code></strong></p>
+<p>Cause: with <code>allow_nan=False</code>, dumps refuses to emit non-standard values. Fix: the flag is a switch, not a repair — filter NaN upstream with <code>math.isnan</code> into None or reject the record, then dumps.</p>
+<p><strong>Error 3: <code>UnicodeDecodeError: 'gbk' codec can't decode byte 0x8d in position 4: illegal multibyte sequence</code></strong></p>
+<p>Cause: a UTF-8 file read through the locale default in text mode. Fix: <code>json.load(open(p, 'rb'))</code> and let json sniff, or open explicitly with <code>encoding='utf-8'</code>.</p>
+<p><strong>Error 4: <code>UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 1: surrogates not allowed</code></strong></p>
+<p>Cause: a string carrying a lone surrogate that <code>ensure_ascii=False</code> left inside the str; it explodes at write time. Fix: clean the surrogate upstream (drop it or handle it explicitly with <code>errors='surrogatepass'</code>) instead of waiting for the disk write.</p>
+<p><strong>Error 5: <code>JSONDecodeError: Illegal trailing comma before end of object: line 1 column 8 (char 7)</code></strong></p>
+<p>Cause: a trailing comma in <code>{"a": 1,}</code>. The interesting part: the wording changed. The same input on Python 3.12.14 reports <code>Expecting property name enclosed in double quotes: line 1 column 9 (char 8)</code> — pointing at the closing brace, which misleads your search; from 3.13 the message names the trailing comma. Do not let the old wording steer you wrong on older runtimes.</p>
+<h2>9. The pre-handoff checklist</h2>
+<p>The seven rewrite points condensed into one list; run through it before any cross-language handoff:</p>
+<ul><li>Non-ASCII data: <code>ensure_ascii=False</code> plus explicit UTF-8, then glance at the bytes on disk</li><li>Special floats: keep <code>allow_nan=False</code> on, so NaN explodes at the source instead of in another language</li><li>Key types: do not use int, bool, or None keys, or accept that they become strings</li><li>Colliding keys: keep <code>object_pairs_hook</code> mounted so duplicates raise on the read side</li><li>Big integers: confirm the consumer's safe-integer range; past it, send strings</li><li>Container types: tuples and dict keys change shape on the round-trip — do not type-assert on <code>loads</code> output</li><li>Error wording: JSONDecodeError messages differ between 3.12 and 3.13; check against your version</li></ul>
+<p>My piece on <a href="https://yaohehe.github.io/2026-11-19-json-schema-validation-eight-passes-that-prove-not-en.html" class="internal-link">JSON Schema validation</a> covers the eight passes a schema document goes through; the <a href="https://yaohehe.github.io/2026-12-02-typeddict-is-just-a-dict-three-declarations-26-cas-en.html" class="internal-link">TypedDict piece</a> covers whether a dict has types at runtime. This article fills the middle: who rewrites what while data actually travels through serialization. Together the three layers make a complete contract.</p>
+<h2>FAQ</h2>
+<p>**Q: Is the output of <code>ensure_ascii=False</code> still valid JSON?</p>
+<p>Yes. The parameter only decides whether non-ASCII characters are escaped as <code>\uXXXX</code> or written as-is; both forms are accepted by RFC 8259, provided the file is written with an encoding that can represent them, such as UTF-8.</p>
+<p>**Q: Why does my JSON file read fine in Python but JSON.parse fails in the frontend?</p>
+<p>The most common cause is NaN and Infinity: Python's loads accepts the three non-standard tokens by default, while JavaScript's JSON.parse rejects them strictly per the RFC. Rewrite with <code>allow_nan=False</code> once and the problem surfaces at the source.</p>
+<p>**Q: Can json.dumps be configured to raise on duplicate keys?</p>
+<p>Not on the write side; yes on the read side: <code>object_pairs_hook</code> inspects every key-value pair during loads and can raise immediately on duplicates. dumps has no matching hook, so colliding keys must be validated before writing.</p>
+<p>**Q: What is the standard way to hand big integers across languages?</p>
+<p>Either confirm the consumer's type can hold them (Java long and JS BigInt both can), or convert to strings on the Python side and let the consumer convert back as needed. The JSON number grammar itself has no digit limit; precision is lost in each language's numeric type layer.</p>
+<h2>Wrap-up</h2>
+<p>Not one of these silent rewrites is a bug — every one is a documented default; the defaults are simply all chosen to avoid raising. After I tested them end to end, the two most expensive are dumps emitting duplicate keys by itself and NaN accepted in both directions: the first silently loses data, the second defers the explosion into another language's runtime. Put the section 9 checklist into your code review and clear all seven pitfalls in one pass.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
