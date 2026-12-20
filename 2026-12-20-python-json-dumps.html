@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python json 模块往返不保真：dumps 的七个静默改写（实测） - TechPassive</title>
+  <meta name="description" content="json.dumps 的默认值会转义中文、放行 NaN、把 True 键改成 true，还能自己产出重复键。我在 CPython 3.13.14、3.12.14 与 Node 22 三端对拍，实测七个静默改写点：中文转义、孤立代理对延迟爆炸、键改写与撞名、大整数精度分叉，每处都附报错原文与可复制的修复写法。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>json 模块往返不保真：dumps 七处静默改写实测</h1>
+  <div class="post-tags">
+    <span class="tag">python</span><span class="tag">json</span><span class="tag">序列化</span>
+  </div>
+  <div class="content">
+    <p>前后端用 JSON 交接时，Python 这边 <code>json.dumps</code> 一跑没报错，文件也写出来了，另一端要么解析炸掉、要么数据悄悄变了样。我实际把这类交接在 CPython 3.13.14（Windows 11）、Python 3.12.14 与 Node v22.23.4 三端各跑了一轮对拍，把 <code>json</code> 模块在「写出去」和「读回来」两个方向上的静默改写逐条记录下来：中文被转义、孤立代理对延迟爆炸、NaN 这种 RFC 8259 里不存在的值默认双向放行、True 键被改成字符串、甚至 <code>dumps</code> 自己就能产出重复键。七个改写点、五条真实报错原文，每条都给可复制的修法。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="一次 JSON 交接的六个环节" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="fta803057agrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#fta803057agrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">一次 JSON 交接的六个环节</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">我实际构造一个含中文与集合的 dict</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">json.dumps 默认转义并拒绝集合</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">ensure_ascii=False 后写文件才炸</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">JavaScript JSON.parse 读到什么</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">NaN 与重复键在两侧结局相反</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">按七处改写清单核对完再交接</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>一次 JSON 交接的六个环节 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#F7DF1E" role="img" aria-label="Javascript" style="flex:none;"><path d="M0 0h24v24H0V0zm22.034 18.276c-.175-1.095-.888-2.015-3.003-2.873-.736-.345-1.554-.585-1.797-1.14-.091-.33-.105-.51-.046-.705.15-.646.915-.84 1.515-.66.39.12.75.42.976.9 1.034-.676 1.034-.676 1.755-1.125-.27-.42-.404-.601-.586-.78-.63-.705-1.469-1.065-2.834-1.034l-.705.089c-.676.165-1.32.525-1.71 1.005-1.14 1.291-.811 3.541.569 4.471 1.365 1.02 3.361 1.244 3.616 2.205.24 1.17-.87 1.545-1.966 1.41-.811-.18-1.26-.586-1.755-1.336l-1.83 1.051c.21.48.45.689.81 1.109 1.74 1.756 6.09 1.666 6.871-1.004.029-.09.24-.705.074-1.65l.046.067zm-8.983-7.245h-2.248c0 1.938-.009 3.864-.009 5.805 0 1.232.063 2.363-.138 2.711-.33.689-1.18.601-1.566.48-.396-.196-.597-.466-.83-.855-.063-.105-.11-.196-.127-.196l-1.825 1.125c.305.63.75 1.172 1.324 1.517.855.51 2.004.675 3.207.405.783-.226 1.458-.691 1.811-1.411.51-.93.402-2.07.397-3.346.012-2.054 0-4.109 0-6.179l.004-.056z"/></svg><span>Javascript</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>一、默认值第一刀：ensure_ascii 把所有非 ASCII 转义掉</h2>
+<p><code>json.dumps({'名': '值'})</code> 不加任何参数，返回的是 <code>'{"\u540d": "\u503c"}'</code>：</p>
+<pre><code>import json
+print(json.dumps({'名': '值'}))                     # {"\u540d": "\u503c"}
+print(json.dumps({'名': '值'}, ensure_ascii=False))  # {"名": "值"}</code></pre>
+<p>同一份数据，默认写法落盘 20 字节，<code>ensure_ascii=False</code> 只要 14 字节，多出约 43%。emoji 更夸张：<code>'🚀'</code> 会被写成 <code>"\ud83d\ude80"</code> 这种 UTF-16 代理对转义形态。产物仍然是合法 JSON——所以审稿、diff、日志里看起来「没坏」，只是人眼读不了、grep 对不上中文、体积白涨。</p>
+<p>这是 <code>dumps</code> 的第一个默认值：<code>ensure_ascii=True</code>。要让文件保持可读，写法是两件事一起做：</p>
+<pre><code>with open('data.json', 'w', encoding='utf-8') as f:
+    json.dump(obj, f, ensure_ascii=False)</code></pre>
+<p><code>ensure_ascii=False</code> 只管字符串内容，落盘用什么编码由 <code>open()</code> 决定——这一层的关系第七节单独拆。</p>
+<h2>二、孤立代理对：dumps 放行，写文件那一步才炸</h2>
+<p><code>ensure_ascii=False</code> 有一个延迟爆炸的副作用。字符串里含孤立代理项（比如手工拼出来的 <code>'\ud800'</code>）时：</p>
+<pre><code>json.dumps('\ud800')                          # '"\\ud800"' 默认模式合法往返
+s = json.dumps('\ud800', ensure_ascii=False)  # str 里留着原始代理项
+s.encode('utf-8')                             # UnicodeEncodeError 炸在这</code></pre>
+<p>报错原文是 <code>UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 1: surrogates not allowed</code>。注意炸的位置：不在 <code>dumps</code>，而在 <code>.encode()</code>、<code>f.write()</code> 或 <code>socket.send()</code> 这些真正碰字节的环节。而默认 <code>ensure_ascii=True</code> 模式下这个字符串反而全程合法（转成 <code>"\ud800"</code> 转义），<code>loads</code> 读回来还是那个孤立代理项。代理项从哪来、怎么治理，我在<a href="https://yaohehe.github.io/2026-11-25-encoding-python.html" class="internal-link">默认编码那篇</a>里拆过完整链路，这里只记住分工：json 不负责字节安全，编码层才负责。</p>
+<h2>三、NaN 与 Infinity：RFC 8259 里不存在的值，默认双向放行</h2>
+<p>JSON 这边最典型的「不合法但 Python 全程绿灯」是三个特殊浮点：</p>
+<pre><code>json.dumps([float('nan'), float('inf'), float('-inf')])
+# '[NaN, Infinity, -Infinity]'
+json.loads('[NaN, Infinity, -Infinity]')
+# [nan, inf, -inf]  读回来零报错</code></pre>
+<p><code>NaN</code>、<code>Infinity</code>、<code>-Infinity</code> 不是 RFC 8259 定义的合法值——JSON 的数值文法里没有这三个 token。但 Python 的 <code>dumps</code> 默认写、<code>loads</code> 默认读，只有显式 <code>allow_nan=False</code> 才会抛 <code>ValueError: Out of range float values are not JSON compliant: nan</code>。我在 Node v22.23.4 侧做了对照：<code>JSON.parse('[NaN]')</code> 直接 <code>SyntaxError: Unexpected token 'N', "[NaN]" is not valid JSON</code>。也就是说一份 Python 写的「合法」JSON，到 JavaScript 那边是语法错误。要在 Python 侧拦截，<code>parse_constant</code> 钩子可以接住这三个值，按需处置或直接抛错。</p>
+<h2>四、键的改写：int、True、None 全变字符串，往返不可逆</h2>
+<p><code>dumps</code> 对 dict 键只有一条路：全部转成字符串。</p>
+<pre><code>json.dumps({1.5: 'b', None: 'c', True: 'd'})
+# '{"1.5": "b", "null": "c", "true": "d"}'</code></pre>
+<p>两件事值得专门记。</p>
+<p>第一，dict 自身的折叠在 json 之前就发生了。<code>{1: 'a', True: 'd'}</code> 的 <code>len()</code> 是 1——Python 里 <code>True == 1</code> 且哈希相同，字典里根本存不下两个键。所以「True 键被 json 改写」要分两种情况：单独 <code>json.dumps({True: 'd'})</code> 得 <code>'{"true": "d"}'</code>；和 1 混在一起时，键已经折叠成 1，落盘变 <code>"1"</code>。</p>
+<p>第二，往返不可逆。<code>json.loads(json.dumps({True: 'd'}))</code> 回来是 <code>{'true': 'd'}</code>——键从 bool 变成了 str。tuple 同理：<code>dumps</code> 把元组写成数组，<code>loads</code> 读回来是 list，类型信息永久丢失。</p>
+<h2>五、最贵的一处：dumps 自己就能产出重复键</h2>
+<p>这是整轮实测里我认为代价最高的一条。dict 里同时有 <code>1</code> 和 <code>'1'</code> 两个键（完全合法，int 与 str 不折叠）：</p>
+<pre><code>d = {'1': 'first', 1: 'second'}
+json.dumps(d)
+# '{"1": "first", "1": "second"}'   同一个键写了两遍</code></pre>
+<p><code>json.dumps</code> 对这种「键改写后撞名」不报任何错，直接产出一份带重复键的 JSON。而所有主流解析器对重复键的处理都是静默 last-wins：Python <code>loads</code> 回来只剩 <code>{'1': 'second'}</code>；我在 Node 侧对拍 <code>JSON.parse('{"a":1,"a":2}')</code> 同样得 <code>{"a":2}</code>。<code>'first'</code> 那个值在交接的另一端永久不可达，中间没有任何一条报错。<code>1.0</code> 与 <code>'1.0'</code>、<code>True</code> 与 <code>'true'</code> 都能构造出同样的撞名。</p>
+<p><code>loads</code> 方向的重复键同样静默：<code>json.loads('{"a": 1, "a": 2}')</code> 得 <code>{'a': 2}</code>，零告警。要发现重复键只有一条路——<code>object_pairs_hook</code>：</p>
+<pre><code>def no_dupes(pairs):
+    seen = set()
+    for k, _ in pairs:
+        if k in seen:
+            raise ValueError('duplicate key: ' + k)
+        seen.add(k)
+    return dict(pairs)
+
+json.loads(raw, object_pairs_hook=no_dupes)</code></pre>
+<h2>六、数字这条线：float 往返保真，大整数 Python 保真而 JS 丢精度</h2>
+<p>Python 的 <code>dumps</code> 写浮点用 repr 的最短往返算法，所以 <code>json.dumps(0.1 + 0.2)</code> 输出 <code>0.30000000000000004</code>，读回来与原值相等；<code>2.675</code> 原样落盘。想要十进制精确，<code>parse_float=Decimal</code> 一行接住。大整数是 Python 的强项：9007199254740993 经 <code>dumps</code> 再 <code>loads</code> 严格相等；同一串我在 Node 侧实测 <code>JSON.stringify(9007199254740993)</code> 输出 <code>9007199254740992</code>——超出 JS 安全整数区间就静默丢 1。跨语言交接里，Python 端看着完全正确的整数，到 JS 消费端已经变了。</p>
+<p>类型降级还有一条静默通道：<code>default</code> 钩子。<code>json.dumps({'s': {1, 2}})</code> 抛 <code>TypeError: Object of type set is not JSON serializable</code>，而 <code>default=str</code> 能把一切救活——代价是 set 变成字符串 <code>"{1, 2}"</code>、Decimal 变成 <code>"0.1"</code>，读回来全是 str。<code>default=str</code> 是止血不是修复，用它的同时等于签了「类型信息放弃」的合同。</p>
+<h2>七、json.load 与编码：委托给 open()，唯一的例外是 binary 模式</h2>
+<p><code>json.load(fp)</code> 自己不做字节解码，<code>fp.read()</code> 给什么它吃什么——编码由 <code>open()</code> 的默认值决定。我在干净环境（不带 PYTHONUTF8 等环境变量，locale 为 cp936）实测了三份文件：</p>
+<ul><li>UTF-8 写入的 JSON，text 模式默认打开：<code>UnicodeDecodeError: 'gbk' codec can't decode byte 0x8d in position 4: illegal multibyte sequence</code></li><li>UTF-16 写入的 JSON，text 模式默认打开：<code>UnicodeDecodeError: 'gbk' codec can't decode byte 0xff in position 0: illegal multibyte sequence</code>——BOM 都过不去</li><li>同一份 UTF-16 文件，binary 模式：<code>json.load(open('u16.json', 'rb'))</code> 直接返回 <code>{'名': '值'}</code></li></ul>
+<p>第三行是 json 模块唯一的例外：binary 模式下 <code>loads</code> 会按 BOM 与空字节分布嗅探 UTF-8/16/32 并自动解码。这与 <a href="https://yaohehe.github.io/2026-12-18-python-tomllib-configparser-12.html" class="internal-link">TOML 与 configparser 的 12 处静默改写</a>形成对照：同样是「读配置」，tomllib 强制 binary 模式、configparser 对坏文件静默跳过、json.load 靠你给对模式——三个模块三种脾气。</p>
+<h2>八、Troubleshooting：五条真实报错与修法</h2>
+<p><strong>报错一：<code>TypeError: Object of type set is not JSON serializable</code></strong></p>
+<p>原因：set、frozenset、datetime、Decimal 等类型没有 JSON 对应物。修法：能转的显式转——<code>sorted(s)</code>、<code>isoformat()</code>、<code>str(d)</code>，不要甩 <code>default=str</code> 让类型静默降级。</p>
+<p><strong>报错二：<code>ValueError: Out of range float values are not JSON compliant: nan</code></strong></p>
+<p>原因：<code>allow_nan=False</code> 开启后 dumps 拒绝产出非标准值。修法：这是开关不是修复——上游先用 <code>math.isnan</code> 把 NaN 过滤成 None 或直接拒绝，再 dumps。</p>
+<p><strong>报错三：<code>UnicodeDecodeError: 'gbk' codec can't decode byte 0x8d in position 4: illegal multibyte sequence</code></strong></p>
+<p>原因：text 模式默认编码（locale 编码）读 UTF-8 文件。修法：<code>json.load(open(p, 'rb'))</code> 让 json 自己嗅探，或显式 <code>open(p, encoding='utf-8')</code>。</p>
+<p><strong>报错四：<code>UnicodeEncodeError: 'utf-8' codec can't encode character '\ud800' in position 1: surrogates not allowed</code></strong></p>
+<p>原因：字符串带孤立代理项，<code>ensure_ascii=False</code> 把它留进了 str，写文件才炸。修法：上游清洗代理项（丢弃或用 <code>errors='surrogatepass'</code> 显式处置），别等落盘时爆。</p>
+<p><strong>报错五：<code>JSONDecodeError: Illegal trailing comma before end of object: line 1 column 8 (char 7)</code></strong></p>
+<p>原因：<code>{"a": 1,}</code> 尾逗号。有意思的是文案换过：同一输入在 Python 3.12.14 上报的是 <code>Expecting property name enclosed in double quotes: line 1 column 9 (char 8)</code>——报错点指在结尾花括号上，误导排查方向；3.13 起文案直指尾逗号。老环境排查时别被旧文案带偏。</p>
+<h2>九、交接前的核对清单</h2>
+<p>七个改写点浓缩成一张单子，跨语言交接前逐项过：</p>
+<ul><li>非 ASCII 数据：<code>ensure_ascii=False</code> 加显式 UTF-8，看一眼落盘字节</li><li>特殊浮点：<code>allow_nan=False</code> 常开，让 NaN 在源头炸而不是在别的语言炸</li><li>键类型：int、bool、None 键要么不用，要么接受它们变成字符串的事实</li><li>撞名键：<code>object_pairs_hook</code> 常挂，重复键在读取端就报错</li><li>大整数：确认消费端语言的安全整数区间，超界改传字符串</li><li>容器类型：tuple 与 dict 键的往返差异，别拿 <code>loads</code> 结果做类型断言</li><li>报错文案：3.12 与 3.13 的 JSONDecodeError 措辞不同，按版本查</li></ul>
+<p><a href="https://yaohehe.github.io/2026-11-19-json-schema.html" class="internal-link">JSON Schema 校验层那篇</a>管的是 schema 文档本身的八道验证，<a href="https://yaohehe.github.io/2026-12-02-typeddict-dict-json.html" class="internal-link">TypedDict 那篇</a>管的是 dict 在运行时有没有类型；本文补的是中间那段——数据真正序列化往返时被谁改了什么。三层合起来才是完整的契约。</p>
+<h2>FAQ</h2>
+<p>**Q：<code>ensure_ascii=False</code> 产出的还是合法 JSON 吗？</p>
+<p>合法。这个参数只控制非 ASCII 字符是转义成 <code>\uXXXX</code> 还是原样输出，两种都是 RFC 8259 认可的形态，前提是落盘时用 UTF-8 这类能表示这些字符的编码。</p>
+<p>**Q：为什么我的 JSON 文件在 Python 里读没问题，前端 JSON.parse 却报错？</p>
+<p>最常见的就是 NaN 与 Infinity：Python 的 loads 默认接受这三个非标准 token，JavaScript 的 JSON.parse 严格按 RFC 拒收。加 <code>allow_nan=False</code> 重写一遍，让问题在源头暴露。</p>
+<p>**Q：json.dumps 能配置成发现重复键就报错吗？</p>
+<p>写方向不能，读方向可以：<code>object_pairs_hook</code> 能在 loads 阶段对每一对键值做检查，发现重复立即抛错。dumps 没有对应钩子，撞名键只能在写入前自己校验。</p>
+<p>**Q：大整数跨语言交接的标准做法是什么？</p>
+<p>要么确认消费端类型扛得住（Java long、JS BigInt 都可以），要么 Python 侧转成字符串再传，消费端按需转回。JSON 数值文法本身不限位数，丢精度发生在各语言的数值类型层。</p>
+<h2>结语</h2>
+<p><code>json</code> 模块的静默改写没有一条是 bug——它们全是文档里写明的默认值，只是默认值的选择全部偏向「不报错」。我实际测试下来，代价最高的两处是 dumps 自产重复键与 NaN 双向放行：前者静默丢数据，后者把错误推迟到另一个语言运行时里爆发。把第九节的清单挂进代码评审，七个坑一次过完。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
