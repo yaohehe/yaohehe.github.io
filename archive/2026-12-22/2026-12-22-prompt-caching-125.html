@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Prompt Caching 价签怎么读：1.25 倍写入、断点落位与回本点 - TechPassive</title>
+  <meta name="description" content="同一段大 prefix，5 分钟缓存写入按基础输入价 1.25 倍算、读取 0.1 倍，1 小时写入翻到 2 倍。我把 Anthropic 与 DeepSeek 两份官方价目逐行对齐，用本地算术核对回本点，再拆开断点落位、20 block 回溯窗与最小 token 阈值，指出最容易踩的静默失败。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>Prompt Caching 价签与断点落位</h1>
+  <div class="post-tags">
+    <span class="tag">prompt caching</span><span class="tag">API 计价</span><span class="tag">缓存断点</span>
+  </div>
+  <div class="content">
+    <p>大前缀缓存（prompt caching）已经被说成「省 90%」很久了。但「省 90%」只是读取那一档的乘数，不是你每次请求的实际账单：第一次写入要按 1.25 倍付费，1 小时缓存写入要按 2 倍付费，而且断点放错一层，你会一直付写入价、永远读不到缓存。</p>
+<p>这篇只做一件事：把官方价目表上的乘数翻译成账单上的加法，再给出断点该放哪一层、多少 token 才够格、什么时候静默没缓存。所有价格是发稿时官方页面显示值，官方文档会调整，上线前请以官方页为准；回本点部分是我按官方乘数在本地算的算术，不是 API 实测。</p>
+<p><strong>TL;DR</strong>：Anthropic 的 5 分钟缓存写入 = 基础输入价 ×1.25，读取 = ×0.1（新模型部分档位是 ×0.025 或 ×0.05）；1 小时缓存写入 = ×2。官方明说「5 分钟缓存读一次就回本、1 小时要读两次」。断点最多 4 个，缓存前缀按 tools → system → messages 的偏序失效。DeepSeek 的 hit/miss 并不是常被转述的 0.1 倍，官方定价页给的是 1/50 与 1/30。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="断点落位与回本点决策" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="fte840266egrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#fte840266egrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">断点落位与回本点决策</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">先确认 prefix 跨请求是否逐字相同</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">相同且超过最小 token</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">在末尾标 cache_control</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">不同</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">断点前移到最后一个相同 block</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">请求间隔小于 5 分钟</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>断点落位与回本点决策 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#191919" role="img" aria-label="Anthropic" style="flex:none;"><path d="M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z"/></svg><span>Anthropic</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>先看清价签：三个乘数不是三个折扣</h2>
+<p>Anthropic 官方把缓存计费拆成三个动作，各自相对「基础输入价」取乘数：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">动作</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">乘数</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">官方页原文</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">5 分钟缓存写入</td><td style="border:1px solid #ddd;padding:8px;">×1.25</td><td style="border:1px solid #ddd;padding:8px;">5-minute cache write = 1.25x base input price</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">1 小时缓存写入</td><td style="border:1px solid #ddd;padding:8px;">×2</td><td style="border:1px solid #ddd;padding:8px;">1-hour cache write = 2x base input price</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">缓存读取（命中/刷新）</td><td style="border:1px solid #ddd;padding:8px;">×0.1（多数模型）</td><td style="border:1px solid #ddd;padding:8px;">cache read = 0.1x base input price</td></tr></tbody></table>
+<p>关键点在「相对基础输入价」，不是相对你上次付的钱。以发稿时 Claude Sonnet 5.5 的基础输入价 $2 / 百万 token 为例：5 分钟写入 $2.50、1 小时写入 $4、读取 $0.10（×0.1）。乘数还会和 Batch API 折扣、长上下文、数据驻留叠加——官方用了「stack」这个词，意思是相乘不是取最优。</p>
+<p>还有两个例外值得单独记：官方定价页写「Claude Fable 5.2 / Mythos 5.2 / Fable 5.1 / Mythos 5.1 的命中与刷新按 0.025 倍基础输入价」，「Opus 5.5 与 Sonnet 5.5 按 0.05 倍」，其余模型统一 0.1 倍。所以「读取一律 0.1 倍」是错的，写方案时要按模型查表。</p>
+<h2>回本点：为什么官方说 5 分钟读一次就赚、1 小时要读两次</h2>
+<p>官方定价页有一句很克制的话：5 分钟缓存读一次就省钱，1 小时缓存读两次才省钱。我按 Sonnet 5.5 的 $2 基础价在本地算了一遍，把「一次写入 + 若干次读取」和「每次都按全价重算」对拍：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">调用次数</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">5m 缓存（×1.25 写 + ×0.1 读）</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">不缓存</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">差额</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">1</td><td style="border:1px solid #ddd;padding:8px;">$2.50</td><td style="border:1px solid #ddd;padding:8px;">$2.00</td><td style="border:1px solid #ddd;padding:8px;">多花 $0.50</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">2</td><td style="border:1px solid #ddd;padding:8px;">$2.70</td><td style="border:1px solid #ddd;padding:8px;">$4.00</td><td style="border:1px solid #ddd;padding:8px;">省 $1.30</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">3</td><td style="border:1px solid #ddd;padding:8px;">$2.90</td><td style="border:1px solid #ddd;padding:8px;">$6.00</td><td style="border:1px solid #ddd;padding:8px;">省 $3.10</td></tr></tbody></table>
+<p>1 小时缓存的账不一样：写入 $4.00，第一次调用比不缓存多花 $2.00；第二次 $4.20 对 $4.00，仍亏 $0.20；第三次 $4.40 对 $6.00，才转为省 $1.60。这和官方那句话完全对上。</p>
+<p>所以「1 小时缓存更省」只在间隔超过 5 分钟、且一个小时内至少再读两次时成立。如果 prefix 每几分钟就复用一次，用默认 5 分钟缓存更划算——官方还补了一句：5 分钟缓存每次被使用时免费刷新，不用额外付费。</p>
+<h2>断点放哪一层：tools → system → messages 的偏序</h2>
+<p>缓存覆盖的是「完整前缀」，顺序固定为 tools → system → messages，一直到标注了 cache_control 的那个 block 为止。官方给的失效表是这个偏序最实用的部分：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">改动</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">tools 缓存</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">system 缓存</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">messages 缓存</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">改 tool 定义</td><td style="border:1px solid #ddd;padding:8px;">失效</td><td style="border:1px solid #ddd;padding:8px;">失效</td><td style="border:1px solid #ddd;padding:8px;">失效</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">开关 web search / citations</td><td style="border:1px solid #ddd;padding:8px;">不变</td><td style="border:1px solid #ddd;padding:8px;">失效</td><td style="border:1px solid #ddd;padding:8px;">失效</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">改 tool_choice</td><td style="border:1px solid #ddd;padding:8px;">不变</td><td style="border:1px solid #ddd;padding:8px;">不变</td><td style="border:1px solid #ddd;padding:8px;">失效</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">换图片</td><td style="border:1px solid #ddd;padding:8px;">不变</td><td style="border:1px solid #ddd;padding:8px;">不变</td><td style="border:1px solid #ddd;padding:8px;">失效</td></tr></tbody></table>
+<p>「改 tool 定义会让整个缓存失效」是很多人踩的坑：把时间戳、随机数塞进 tool 描述，等于每次都重写整条前缀。正确姿势是把断点放在「跨请求逐字相同的最后一个 block」——官方举的反例是把 cache_control 放在带时间戳的 per-request block 上，结果每次都是全新写入、零命中。</p>
+<p>这里还有一条容易忽略的工程细节：官方明确提醒 tool_use content block 的 JSON 键顺序要稳定，因为 Swift、Go 等语言在 JSON 序列化时会随机化键顺序，前缀 hash 一变，缓存就断了。同样的文本、不同的键顺序，在缓存眼里是两条完全不同的 prompt。</p>
+<h2>20 个 block 的回溯窗口与 4 个断点上限</h2>
+<p>命中不是「你标了断点就一定读得到」。官方机制是：请求到来时在你标的断点处算 prefix hash，没有匹配条目就逐 block 往前回溯，最多查 20 个位置（断点自己算第一个）。而且它找的是「之前真的写过的条目」，不是「看起来稳定的内容」。一长串连续 tool_use 算一个位置，一长串连续 tool_result 也算一个位置——这是为了让 agent 的多轮轨迹别把窗口瞬间吃光。</p>
+<p>断点上限是 4 个。官方给的三个用途是：缓存不同变更频率的内容、更精确控制缓存范围、以及当对话增长把断点推到上次写入 20 个 block 之外时仍能命中。注意自动缓存（顶层加一个 cache_control）会占用 4 个 slot 中的一个；如果你已经写了 4 个显式断点再开自动缓存，API 直接返回 400。</p>
+<h2>最小可缓存 token：没命中最安静的一种失败</h2>
+<p>每家模型有最低可缓存长度，低于阈值即使标了 cache_control 也不缓存，而且不报错。发稿时官方表里的几档：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">模型</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">最小可缓存 token</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">Opus 5.5 / Sonnet 5.5 / Haiku 5.5</td><td style="border:1px solid #ddd;padding:8px;">512</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">Opus 5</td><td style="border:1px solid #ddd;padding:8px;">512</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">Opus 4.8</td><td style="border:1px solid #ddd;padding:8px;">1,024</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">Opus 4.7</td><td style="border:1px solid #ddd;padding:8px;">2,048</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">Opus 4.6 / 4.5、Haiku 4.5</td><td style="border:1px solid #ddd;padding:8px;">4,096</td></tr></tbody></table>
+<p>诊断方法官方写得很清楚：看响应的 usage，如果 cache_creation_input_tokens 和 cache_read_input_tokens 都是 0，说明这条 prompt 没被缓存，多半就是太短。总输入 token 的算法是三者相加：cache_read_input_tokens + cache_creation_input_tokens + input_tokens。别只看「请求成功、状态码 200」就以为缓存生效了。</p>
+<h2>TTL 从请求开始算，不是从响应结束算</h2>
+<p>5 分钟生命周期从「写入或读取缓存条目的那个请求开始时」计时，不是响应结束时。官方举的例子很具体：一个流式响应如果跑了 4 分钟，后续要复用同一前缀的请求必须在这个响应完成后约 1 分钟内发起。长流式输出很容易把 5 分钟窗口吃掉大半。</p>
+<p>还有一条并发规则：缓存条目只在首个响应开始之后才可用。想让并行请求都命中，得等第一个响应开始再发其余请求——同时发出去的那批只会各自写一份缓存。</p>
+<h2>跨厂商对照：DeepSeek 的 hit/miss 不是 0.1 倍</h2>
+<p>选题池里流传的说法是「DeepSeek context caching 0.1× 计价」。我打开官方定价页核对，这个数字对不上。发稿时官方给的是绝对价格，按 hit/miss 折算：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">模型 / 时段</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">命中（每百万 token）</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">未命中</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">比值</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">flash · 平峰</td><td style="border:1px solid #ddd;padding:8px;">$0.003</td><td style="border:1px solid #ddd;padding:8px;">$0.15</td><td style="border:1px solid #ddd;padding:8px;">1/50</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">flash · 高峰</td><td style="border:1px solid #ddd;padding:8px;">$0.006</td><td style="border:1px solid #ddd;padding:8px;">$0.30</td><td style="border:1px solid #ddd;padding:8px;">1/50</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">v4-pro · 平峰</td><td style="border:1px solid #ddd;padding:8px;">$0.022</td><td style="border:1px solid #ddd;padding:8px;">$0.66</td><td style="border:1px solid #ddd;padding:8px;">1/30</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">v4-pro · 高峰</td><td style="border:1px solid #ddd;padding:8px;">$0.044</td><td style="border:1px solid #ddd;padding:8px;">$1.32</td><td style="border:1px solid #ddd;padding:8px;">1/30</td></tr></tbody></table>
+<p>也就是说 DeepSeek 的缓存命中折扣比 Anthropic 的 0.1 倍更狠，而且是 1/50 与 1/30 两档，不是一个统一的 0.1。高峰时段价格是平峰的两倍，但命中与未命中的比值不变。官方还写明缓存默认开启、无需改代码，命中状态看 usage 里的 prompt_cache_hit_tokens 与 prompt_cache_miss_tokens；缓存是 best-effort，不保证 100% 命中，闲置后通常几小时到几天内清除。</p>
+<p>两家共同点是「前缀必须逐字相同」；不同点是 DeepSeek 按磁盘缓存、以「缓存前缀单元」整体匹配，公共前缀要等系统检测并持久化后，后续请求才命中——官方的长文问答例子里，前两次请求不命中，第三次才命中同一段 system + 文档。</p>
+<h2>Troubleshooting：五个真实报错与静默失败</h2>
+<p>下面这些来自官方文档明列的错误条件与行为，不是我调用 API 触发的；边界以官方页为准。</p>
+<p>1. <strong>400：4 个显式断点 + 自动缓存</strong>。官方原文「If 4 explicit block-level breakpoints already exist, the API returns a 400 error (no slots left for automatic caching)」。处置：显式断点最多留 3 个，或关掉顶层自动缓存。</p>
+<p>2. <strong>400：自动缓存与末块 TTL 冲突</strong>。最后一个 block 已有显式 cache_control 且 TTL 不同，API 返回 400；同 TTL 则是 no-op。处置：统一 TTL，别在同一位置叠两层定义。</p>
+<p>3. <strong>400：Bedrock 上用顶层 cache_control</strong>。官方写明自动缓存「available on every platform except <a href="https://www.amazon.com/?tag=techpassive-20" target="_blank" rel="nofollow sponsored">Amazon</a> Bedrock」，在 bedrock-runtime 上顶层 cache_control 返回 400。处置：改用显式断点。</p>
+<p>4. <strong>invalid_request_error：max_tokens: 0 预热叠加不支持项</strong>。官方给的预热写法是 max_tokens: 0，但若同时设了 stream: true、扩展思考、结构化输出，或指定 tool_choice，会被拒绝；Message Batches 里也不允许。处置：预热请求单独发，去掉上述字段。</p>
+<p>5. <strong>静默失败：两个 usage 字段都为 0</strong>。低于最小 token、断点落在变化 block、键顺序抖动，都会「请求成功但零命中」。处置：把 cache_creation_input_tokens 与 cache_read_input_tokens 打进监控，命中率为 0 时先查这三项，而不是先怀疑价格。</p>
+<h2>什么时候该开缓存：一张决策清单</h2>
+<ul><li>prefix 跨请求逐字相同且超过模型最小 token → 值得标断点。</li><li>prefix 里混了时间戳、随机 ID、每次变化的 tool 描述 → 先把变量挪到断点之后。</li><li>复用间隔稳定小于 5 分钟 → 用默认 5 分钟缓存，别为「更长」多付一倍写入。</li><li>间隔 5 到 60 分钟、且一个小时内至少再读两次 → 才考虑 1 小时缓存。</li><li>多轮 agent 轨迹、工具定义频繁变 → 先固定 tools，再谈缓存命中。</li><li>并发请求 → 等首个响应开始再发，否则各自写一份。</li><li>Swift / Go 服务 → 检查 tool_use 的 JSON 键顺序是否被随机化。</li></ul>
+<h2>常见问题</h2>
+<p><strong>Q：缓存命中会不会影响模型输出？</strong></p>
+<p>A：官方文档明确写「Prompt caching has no effect on output token generation」。缓存只影响前缀的处理方式与延迟；输出仍由推理生成，temperature 等参数照常起作用。</p>
+<p><strong>Q：不同租户会不会共用缓存？</strong></p>
+<p>A：不会。官方写明不同组织永不共享缓存，即使 prompt 完全相同；在部分平台上缓存还按 workspace 隔离。命中还要求前缀 100% 相同，包括文本与图片。</p>
+<p><strong>Q：断点标了 4 个是不是最省？</strong></p>
+<p>A：不一定。4 个是上限不是目标。官方给的用途是缓存不同变更频率的层级，以及防止对话增长把断点推出 20-block 窗口；层级少的应用标 1 个就够。</p>
+<h2>结语</h2>
+<p>prompt caching 的难点不在「开不开」，而在「你标的断点实际写没写、读没读、按哪个乘数计费」。把乘数换算成账单、把 usage 两个字段接进监控，比记住「省 90%」有用得多。</p>
+<p>同为「缓存」但落在完全不同的层：<a href="https://yaohehe.github.io/2026-10-13-vllm-031-kv-cache-4.html" class="internal-link">vLLM 的 PagedAttention 与 KV cache</a> 讲的是引擎怎么在显存里分页；<a href="https://yaohehe.github.io/2026-11-17-http-cache-control-etag.html" class="internal-link">HTTP Cache-Control 与 ETag</a> 讲响应头寿命；<a href="https://yaohehe.github.io/2026-12-19-python-lru_cache.html" class="internal-link">Python lru_cache 的缓存键</a> 讲进程内记忆；<a href="https://yaohehe.github.io/2026-12-21-speculative-decoding.html" class="internal-link">推测解码的接受率与成本比</a> 和本篇同属推理经济线。四篇换层不重答。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
