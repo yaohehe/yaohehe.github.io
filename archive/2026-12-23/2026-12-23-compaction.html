@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>长任务上下文压缩踩坑：compaction 签名块与六个真实报错 - TechPassive</title>
+  <meta name="description" content="长任务跑到一半失忆，往往不是模型变笨，而是签名压缩块被序列化改坏、上下文编辑默认值悄悄生效。对照 Anthropic 官方工程文章、compaction 指南与 API 报错表，拆开两套 beta 头、三组阈值默认值与六个真实 400 报错，附本机可复制的压缩块校验脚本和改法，明确区分官方口径与本机实测边界。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>长任务上下文压缩踩坑：compaction 签名块与六个真实报错</h1>
+  <div class="post-tags">
+    <span class="tag">Claude API</span><span class="tag">上下文工程</span><span class="tag">踩坑复盘</span>
+  </div>
+  <div class="content">
+    <figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#191919" role="img" aria-label="Anthropic" style="flex:none;"><path d="M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z"/></svg><span>Anthropic</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>太长不看版（TL;DR）</h2>
+<p><strong>长任务失忆，先查合同，别先怪模型。</strong> Anthropic 在 2025-09-29 的《Effective context engineering for AI agents》里把 context engineering 定义为「在推理过程中持续策划并维护最优 token 集合」，并指出上下文窗口不是硬盘：随着 token 增多，模型准确召回信息的能力会下降，即 context rot；transformer 的 n² 成对关系也让注意力预算被摊薄。</p>
+<p>真正让人踩坑的不是「要不要压缩」，而是<strong>压缩产出的 <code>compaction</code> 块是一份带签名的合同</strong>：<code>content</code> 与 <code>signature</code> 必须原样回传、必须排在 <code>messages</code> 首位、每轮只能有一个，还要继续带上当初的 beta 头。改一个字段、多塞一个 <code>citations: null</code>、后续请求漏带一个头，都会直接 400；更麻烦的是官方文档明写的两种「不报错但会出错」的替换方式。</p>
+<p>本文按踩坑复盘写：先给两套接口与三组默认值的对照表，再逐条拆六个有官方出处的真实报错（现象 → 原因 → 可复制改法），最后给出我在本机 CPython 3.13.12 跑通的 8 组压缩块校验脚本。全部结论来自 Anthropic 官方文档与 API 报错表，以及本机零凭据校验脚本；<strong>我没有 API 凭据，不编造线上响应</strong>，凡属官方口径的地方都写明来源。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="长任务上下文压缩的真实排错链" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft818ac874grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft818ac874grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">长任务上下文压缩的真实排错链</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">先确认注意力预算，不等窗口塞满再处理</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">区分按需压缩与阈值压缩，核对 beta 头</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">检查 clear_tool_uses 默认值是否提前清结果</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">触发摘要后验 stop_reason 与签名块字段</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">回传时置块于首位，仅保留一个最新块</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>长任务上下文压缩的真实排错链 · 依据本文步骤自绘示意图</figcaption></figure>
+<h2>先纠正一个前提：窗口大不等于记得住</h2>
+<p>官方工程文章的原话是：needle-in-a-haystack 类基准揭示了 <strong>context rot</strong>——「as the number of tokens in the context window increases, the model's ability to accurately recall information from that context decreases」。文章进一步解释，LLM 基于 transformer，n 个 token 产生 n² 个成对关系，上下文变长时捕捉这些关系的能力被摊薄；加上训练分布里短序列更常见，模型对跨全窗口依赖的经验更少。文章把它定性为「a performance gradient rather than a hard cliff」：不是到了某个长度突然失忆，而是精度逐步下滑。</p>
+<p>所以「窗口够大就全塞进去」和「挤到爆了再压缩」都是错的两头。官方给出的判据是：找<strong>能最大化目标达成概率的最小高信号 token 集合</strong>（「the smallest possible set of high-signal tokens」）。</p>
+<p>文章还给了 Claude Code 的压缩实例：把消息历史交给模型总结压缩，保留「architectural decisions, unresolved bugs, and implementation details while discarding redundant tool outputs or messages」，然后以压缩上下文加上「the five most recently accessed files」继续。这里有两个常被忽略的边界：一是压缩的难点在于<strong>选留什么</strong>，官方建议先在复杂 agent trace 上把召回率拉满、再逐轮提精度，「overly aggressive compaction can result in the loss of subtle but critical context whose importance only becomes apparent later」；二是图片、文档、<code>container_upload</code> 块与抓取的 URL 在被摘要的消息里<strong>会随块替换一起消失</strong>，后续还要用就得重新提供。</p>
+<h2>两套 compaction 接口：beta 头、edit 名与阈值对照</h2>
+<p>2026 年的 Claude Platform 文档里，服务端压缩已经分成两套并存且<strong>不能混用</strong>的接口，这是本轮最容易踩的第一坑。我按官方文档把三者列成一张表：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">维度</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">按需压缩（on-demand）</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">阈值压缩（at a token threshold）</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">上下文编辑（context editing）</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">Beta 头</td><td style="border:1px solid #ddd;padding:8px;"><code>compact-2026-09-04</code></td><td style="border:1px solid #ddd;padding:8px;"><code>compact-2026-01-12</code></td><td style="border:1px solid #ddd;padding:8px;"><code>context-management-2025-06-27</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">触发方式</td><td style="border:1px solid #ddd;padding:8px;">应用自己发一次带 <code>compaction</code> 的请求</td><td style="border:1px solid #ddd;padding:8px;">API 在普通请求里达到阈值自动执行</td><td style="border:1px solid #ddd;padding:8px;">API 在 prompt 超阈值时按规则清除</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">配置位置</td><td style="border:1px solid #ddd;padding:8px;">顶层 <code>"compaction": {"type": "summarize"}</code></td><td style="border:1px solid #ddd;padding:8px;"><code>context_management.edits</code> 内的 <code>compact_20260112</code></td><td style="border:1px solid #ddd;padding:8px;"><code>context_management.edits</code> 内的 <code>clear_tool_uses_20250919</code> / <code>clear_thinking_20251015</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">默认阈值</td><td style="border:1px solid #ddd;padding:8px;">由应用自定</td><td style="border:1px solid #ddd;padding:8px;"><code>{"type": "input_tokens", "value": 150000}</code>，<code>value</code> 至少 50,000</td><td style="border:1px solid #ddd;padding:8px;"><code>trigger</code> 默认 100,000 input tokens</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">自定义摘要</td><td style="border:1px solid #ddd;padding:8px;"><code>instructions</code>，非空白字符串最多 16,384 字符，整体替换默认提示词</td><td style="border:1px solid #ddd;padding:8px;"><code>instructions</code>，默认 <code>null</code>，提供后整体替换</td><td style="border:1px solid #ddd;padding:8px;">无（只清除，不总结）</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">暂停控制</td><td style="border:1px solid #ddd;padding:8px;">请求本身就是一次摘要调用</td><td style="border:1px solid #ddd;padding:8px;"><code>pause_after_compaction</code> 默认 <code>false</code></td><td style="border:1px solid #ddd;padding:8px;">不适用</td></tr></tbody></table>
+<p>官方《Compaction overview》给的选型建议很直接：「For most use cases, server-side compaction is the primary strategy for managing context in long-running conversations」，而上下文编辑「useful for specific scenarios where you need more fine-grained control over what content is cleared」。按需压缩优先于阈值压缩，理由包括按需压缩能保留最近几轮原文与其中 thinking、支持后台执行，也不必在普通请求里卡一次摘要。</p>
+<p>🔴 <strong>不能混用的三条硬约束</strong>（均出自官方文档）：</p>
+<p>1. <code>compaction</code> 与 <code>context_management</code> <strong>不能出现在同一个请求里</strong>；tool runner 构建压缩请求时会自动略去 <code>context_management</code>。</p>
+<p>2. 阈值压缩（<code>compact_20260112</code>）<strong>不能跑在带已签名 compaction block 的请求上</strong>。</p>
+<p>3. 按需压缩不支持 message threads；token counting 端点会忽略 <code>compaction</code> 参数，但若消息里含 <code>status: "running"</code> 的异步工具结果，照样 400。</p>
+<p>下面是按需压缩的最小可复制 curl（版本头 <code>2026-10-21</code> 取自官方 API Reference 的示例），注意它带的是 <code>compact-2026-09-04</code>，不是 <code>compact-2026-01-12</code>：</p>
+<pre><code>curl https://api.anthropic.com/v1/messages \
+  -H 'Content-Type: application/json' \
+  -H 'anthropic-version: 2026-10-21' \
+  -H "Authorization: Bearer $ANTHROPIC_API_KEY" \
+  -H 'anthropic-beta: compact-2026-09-04' \
+  -d '{
+    "model": "claude-opus-5-6",
+    "max_tokens": 16000,
+    "messages": [
+      {"role": "user", "content": "I am building a recipe app. Help me name the main entities."},
+      {"role": "assistant", "content": "Start with Recipe, Ingredient, and Step."},
+      {"role": "user", "content": "Good. Now suggest field names for Recipe."}
+    ],
+    "compaction": {"type": "summarize"}
+  }'</code></pre>
+<p>阈值压缩的官方最小 Python 写法则是另一个头、另一个 edit 名：</p>
+<pre><code>import anthropic
+
+client = anthropic.Anthropic()
+messages = [{"role": "user", "content": "Help me build a website"}]
+
+response = client.beta.messages.create(
+    betas=["compact-2026-01-12"],
+    model="claude-opus-5-6",
+    max_tokens=16000,
+    messages=messages,
+    context_management={"edits": [{"type": "compact_20260112"}]},
+)
+messages.append({"role": "assistant", "content": response.content})</code></pre>
+<h2>上下文编辑的三个默认值：没写配置也在动手</h2>
+<p>比「忘开压缩」更隐蔽的是<strong>没写配置但默认值已经动手</strong>。上下文编辑文档把 <code>clear_tool_uses_20250919</code> 的默认值写得清清楚楚：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">配置</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">默认值</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">含义</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>trigger</code></td><td style="border:1px solid #ddd;padding:8px;">100,000 input tokens</td><td style="border:1px solid #ddd;padding:8px;">也可用 <code>tool_uses</code> 指定触发</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>keep</code></td><td style="border:1px solid #ddd;padding:8px;">3 tool uses</td><td style="border:1px solid #ddd;padding:8px;">清除后保留最近 3 组工具调用/结果对</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>clear_at_least</code></td><td style="border:1px solid #ddd;padding:8px;"><code>None</code></td><td style="border:1px solid #ddd;padding:8px;">每次至少清多少 token；不设则可能被小额清除就打断缓存</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>exclude_tools</code></td><td style="border:1px solid #ddd;padding:8px;"><code>None</code></td><td style="border:1px solid #ddd;padding:8px;">永不被清的工具名列表</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>clear_tool_inputs</code></td><td style="border:1px solid #ddd;padding:8px;"><code>false</code></td><td style="border:1px solid #ddd;padding:8px;">默认只清结果，不清工具调用参数</td></tr></tbody></table>
+<p><code>clear_thinking_20251015</code> 的 <code>keep</code> 默认是 <code>{"type": "thinking_turns", "value": 1}</code>。官方文档特别提醒：<strong>请求里写了这个策略但没写 <code>keep</code>，在所有模型上都会得到 value 1</strong>，包括那些「默认保留全部 thinking」的模型；而请求里根本不带这个策略时，才走按模型分档的默认表（如 Opus 4.5 及以后保留全部，Opus 4.1 及以前只保留当前轮）。N 计数包含当前 assistant 轮，且只含 <code>tool_result</code> 的 user 消息不开启新轮——如果请求最后一条消息正好开启新轮，value 1 会清掉此前每一轮的 thinking。</p>
+<p>这里还藏着一个与本站 <a href="https://yaohehe.github.io/2026-12-22-prompt-caching-125.html" class="internal-link">Prompt Caching 价签与断点落位</a> 直接相关的成本陷阱：官方文档原话是「Tool result clearing: Invalidates cached prompt prefixes when content is cleared」，并建议用 <code>clear_at_least</code> 保证每次清得够多，否则「清掉一点、缓存全废、再付一次 cache write」并不划算。相反，thinking 块被<strong>保留</strong>时缓存命中保持有效，被<strong>清除</strong>时就在清除点失效。服务端上下文管理不会让 preserved thinking 失效，而客户端改早期轮次会让后续所有 assistant 轮的 thinking 失效。</p>
+<p>异步工具也有硬规则：<code>status: "running"</code> 的调用永不被清，它的结果即使调用结束后也不清，且不计入 <code>keep</code> 或 <code>tool_uses</code> 触发统计，token 仍留在 prompt 里。</p>
+<pre><code>from anthropic import Anthropic
+
+client = Anthropic()
+response = client.beta.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=16000,
+    messages=[{"role": "user", "content": "Search for recent developments in AI"}],
+    tools=[{"type": "web_search_20250305", "name": "web_search"}],
+    betas=["context-management-2025-06-27"],
+    context_management={
+        "edits": [
+            {
+                "type": "clear_tool_uses_20250919",
+                "trigger": {"type": "input_tokens", "value": 100000},
+                "keep": 3,
+                "clear_at_least": 10000,
+                "clear_tool_inputs": False,
+            }
+        ]
+    },
+)</code></pre>
+<h2>Troubleshooting：六个真实报错与可复制改法</h2>
+<p>以下六个报错<strong>全部是官方文档与 API Reference 明确记载的错误码或原文消息</strong>，不是为凑数编的「典型报错」。我在本机只做零凭据的块结构校验（见后文），不冒充线上 API 调用。</p>
+<h3>报错 1：400 `compaction_block_misplaced`</h3>
+<ul><li><strong>现象</strong>：发回 <code>compaction</code> 块时返回 400，错误码 <code>compaction_block_misplaced</code>；API 参考的定义是「The <code>compaction</code> block is not the first block of the conversation, or is in a <code>system</code> message」。按需压缩指南补了一句更具体的：被摘要的消息若还留在块前面，就会报这个错。</li><li><strong>原因</strong>：把块放在 <code>messages</code> 中间，或保留了一段摘要前历史。</li><li><strong>改法</strong>：把块放到 <code>messages[0]</code>，可以是独占一条 <code>assistant</code> 消息，也可以是第一条 <code>user</code> 或 <code>assistant</code> 消息的首个 content block，然后删掉恰好被摘要的那些消息。</li></ul>
+<pre><code>history = [{"role": "assistant", "content": summary.content}]</code></pre>
+<h3>报错 2：400 `compaction_signature_invalid` 与 `compaction_content_mismatch`</h3>
+<ul><li><strong>现象</strong>：后续请求 400，错误码分别是「The <code>compaction</code> block's <code>signature</code> does not verify」与「The <code>compaction</code> block's <code>content</code> differs from the text its <code>signature</code> recorded」。</li><li><strong>原因</strong>：把块取出来「整理」过——改了摘要措辞、截短了文本、重新构造了签名，或把 <code>signature</code> 弄丢。官方要求原文是「Keep the <code>compaction</code> block exactly as the API returned it, including its <code>signature</code>」。</li><li><strong>改法</strong>：把响应里的 <code>summary.content</code> 整块原样存进历史，不要逐字段重建；流模式下块整块到达，一个 <code>content_block_start</code> 就带完整块，没有 <code>content_block_delta</code>，不要拼 delta。</li></ul>
+<h3>报错 3：400 `messages.0.content.0.compaction.citations: Extra inputs are not permitted`</h3>
+<ul><li><strong>现象</strong>：Python SDK 里自己序列化块回传，400 报 <code>Extra inputs are not permitted</code>，点名 <code>citations</code> 或 <code>text</code>。</li><li><strong>原因</strong>：阈值压缩与按需压缩两份文档都点名了同一个坑：对响应块直接调用 <code>model_dump()</code> 会补出 <code>citations: null</code> 和 <code>text: null</code>，而 API 只允许返回时的原字段。</li><li><strong>改法</strong>：用 <code>client.beta.messages</code> 而非 <code>client.messages</code>；若必须自己序列化，用 <code>to_dict()</code> 或 <code>model_dump(exclude_none=True)</code>。</li></ul>
+<pre><code># 不要直接 block.model_dump()：会补出 citations: null / text: null
+payload = block.to_dict()
+payload = block.model_dump(exclude_none=True)</code></pre>
+<h3>报错 4：400 `compaction_block_ambiguous`（以及「多于一个 block」）</h3>
+<ul><li><strong>现象</strong>：API 参考定义为「<code>messages</code> holds more than one <code>compaction</code> block with content. Send only the block the conversation returned last」。按需压缩指南另有一条无错误码的 400：请求携带超过一个 <code>compaction</code> 块。</li><li><strong>原因</strong>：多轮压缩后保留了旧块，或两次压缩结果都拼进了历史。</li><li><strong>改法</strong>：每次压缩后只保留最新那一个块。官方文档对「再次压缩」给的做法是：对已经以块开头的对话再发一次 <code>compaction</code>，新块会总结旧摘要及其后内容，此后只发新块。</li></ul>
+<h3>报错 5：400「compaction is not one of the expected content block types」</h3>
+<ul><li><strong>现象</strong>：压缩请求成功，但<strong>后续</strong>携带该块的请求报 400 校验错误，而且消息里<strong>根本没提 beta 头</strong>。</li><li><strong>原因</strong>：只在触发压缩那次带了 <code>anthropic-beta: compact-2026-09-04</code>，后续请求漏带。官方原文：「Every later request that carries the signed block needs the header too.」这类「报错文本不指向真因」的情况最耗时。</li><li><strong>改法</strong>：把 beta 头放进公共请求构造层，凡历史中含 <code>compaction</code> 块的请求都带上它。</li></ul>
+<h3>报错 6：HTTP 200 却没有摘要 —— 检查 `stop_reason`</h3>
+<ul><li><strong>现象</strong>：压缩请求返回 200，但 <code>content</code> 为空，没有 <code>compaction</code> 块。官方明确写：「A summary is produced only when the summarization call ends normally with text and no tool call. Otherwise, the response is still a 200 with empty <code>content</code>, so check <code>stop_reason</code> before you look for the block.」</li><li><strong>原因与改法</strong>（逐字对齐官方表格）：</li></ul>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;"><code>stop_reason</code></th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">原因</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">改法</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>"max_tokens"</code></td><td style="border:1px solid #ddd;padding:8px;">摘要被截断</td><td style="border:1px solid #ddd;padding:8px;">加大 <code>max_tokens</code> 重发；<code>claude-opus-5-6</code> 至少 16,000，<code>xhigh</code>/<code>max</code> effort 至少 64,000 且流式</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>"model_context_window_exceeded"</code></td><td style="border:1px solid #ddd;padding:8px;">放不下摘要提示词</td><td style="border:1px solid #ddd;padding:8px;">缩短 <code>instructions</code> 或减少消息</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>"tool_use"</code></td><td style="border:1px solid #ddd;padding:8px;">模型内部调用了工具而非写摘要</td><td style="border:1px solid #ddd;padding:8px;">在 <code>instructions</code> 里明写不调用工具、只输出文本</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>"refusal"</code></td><td style="border:1px solid #ddd;padding:8px;">请求被拒</td><td style="border:1px solid #ddd;padding:8px;">不带摘要继续，稍后再压；<code>stop_details</code> 给策略类别</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>"end_turn"</code></td><td style="border:1px solid #ddd;padding:8px;">调用未返回文本</td><td style="border:1px solid #ddd;padding:8px;">不带摘要继续</td></tr></tbody></table>
+<p>相邻的两个 400 也常一起出现：<code>compaction_incomplete_turn</code>（压缩请求停在未结束的 assistant 轮，例如最后一轮是工具调用却没补 <code>tool_result</code>）与 <code>compaction_nothing_to_summarize</code>（<code>messages</code> 里没有 user 或 assistant 内容）。另外，压缩请求里不能带 <code>stop_sequences</code>、<code>output_config.format</code>、<code>tool_choice</code> 为 <code>any</code>/<code>tool</code>、以及 <code>output_config.task_budget.remaining</code>；带 <code>status: "running"</code> 的异步工具结果同样 400。瞬时故障则是 <code>529 overloaded_error</code> / <code>error.details.error_code: compaction_unavailable</code>，官方处置是重试。</p>
+<h2>还有两个不报错但会出错的替换姿势</h2>
+<p>这是官方文档里我认为最值得单独拎出来的一句：「Two mistakes in the swap can pass without an error」：</p>
+<p>1. <strong>后续请求把块漏掉了</strong>：Claude 得不到摘要，会话照常 200，但上下文其实没压缩。</p>
+<p>2. <strong>被摘要的消息还留在块后面</strong>：API 会把它们再发给 Claude 一次，等于白压。</p>
+<p>官方还补了一句：在 preserved thinking 的模型上，这两种错误都会让 thinking 失效。更棘手的是，第二种错误<strong>无法仅凭消息数组的形状证明</strong>——块后面的消息既可能是「残留的旧历史」，也可能是「压缩后新产生的正常轮次」。我在本机校验脚本里只能用一个保守近似：检测后续消息里是否原样重复摘要文本；真正的根治办法是在应用层显式记录「摘要边界」的消息 ID 或序号，替换时按边界删除，而不是靠猜。</p>
+<h2>本机可复制的压缩块校验脚本（8 组用例实测）</h2>
+<p>我在本机 CPython 3.13.12 上写了一个零凭据的块结构校验器，把上面六类 400 中的五类结构错误与两类静默错误做成可运行的断言。脚本按官方错误码命名，不调用任何 API：</p>
+<pre><code>SIG = "SIGNED-BLOCK-FROM-API"
+
+def check(messages, expected_sig=SIG, beta=True):
+    out = []
+    hits = [(i, c) for i, m in enumerate(messages)
+            for c in (m.get("content") if isinstance(m.get("content"), list) else [])
+            if isinstance(c, dict) and c.get("type") == "compaction"]
+    if not beta:
+        out.append("400: compaction is not one of the expected content block types")
+    if len(hits) > 1:
+        out.append("400 compaction_block_ambiguous")
+    elif len(hits) == 1:
+        pos, cb = hits[0]
+        if pos != 0:
+            out.append("400 compaction_block_misplaced")
+        if cb.get("signature") != expected_sig:
+            out.append("400 compaction_signature_invalid")
+        if extra := set(cb) - {"type", "content", "signature"}:
+            out.append("400 Extra inputs are not permitted: " + ",".join(sorted(extra)))
+        for m in messages[1:]:
+            if isinstance(m.get("content"), str) and cb.get("content", "") in m["content"]:
+                out.append("silent: summary text duplicated in a later message")
+    else:
+        out.append("silent: block omitted, Claude gets no summary")
+    return out or ["OK"]</code></pre>
+<p>把八组构造样本喂进去，我实际跑出的结果是：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">样本</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">输出</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">1-clean</td><td style="border:1px solid #ddd;padding:8px;"><code>OK</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">2-two-blocks</td><td style="border:1px solid #ddd;padding:8px;"><code>400 compaction_block_ambiguous</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">3-not-first</td><td style="border:1px solid #ddd;padding:8px;"><code>400 compaction_block_misplaced</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">4-tampered-sig</td><td style="border:1px solid #ddd;padding:8px;"><code>400 compaction_signature_invalid</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">5-model-dump</td><td style="border:1px solid #ddd;padding:8px;"><code>400 Extra inputs are not permitted: citations,text</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">6-no-beta</td><td style="border:1px solid #ddd;padding:8px;"><code>400: compaction is not one of the expected content block types</code></td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">7-block-omitted</td><td style="border:1px solid #ddd;padding:8px;"><code>silent: block omitted, Claude gets no summary</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">8-left-behind</td><td style="border:1px solid #ddd;padding:8px;"><code>silent: summary text duplicated in a later message</code></td></tr></tbody></table>
+<p>这段脚本真正的价值不在「替代 API 校验」，而在<strong>把官方错误表变成发请求前的本地门禁</strong>：签名块是状态机，不是字符串。顺带一提，我第一版探针自身还踩了一个 Python 作用域坑——生成器表达式里用 <code>c</code> 作推导变量名，与外层 <code>c</code> 冲突导致 <code>NameError: cannot access free variable 'c'</code>，改成 <code>cb</code> 后八组用例才全部跑通。这类自写校验器的假阳性，与本站 <a href="https://yaohehe.github.io/2026-12-22-strict-sdk.html" class="internal-link">strict 模式关键字边界</a> 里记录的自检判据失真属于同一类问题。</p>
+<h2>结构化笔记与子代理：比压缩更省的两招</h2>
+<p>官方工程文章把压缩称为「the first lever in context engineering」，但紧接着给了两个更省 token 的长期策略：</p>
+<ul><li><strong>结构化笔记（structured note-taking / agentic memory）</strong>：让 agent 把进度写到上下文之外的持久文件，如 <code>NOTES.md</code> 或待办清单，之后需要时再读回。文章举了 Claude 玩 Pokémon 的例子：跨数千步维护精确计数（「for the last 1,234 steps I've been training my Pokémon in Route 1, Pikachu has gained 8 levels toward the target of 10」），在上下文重置后靠读自己的笔记继续数小时的操作序列。它适合有清晰里程碑的迭代开发。</li><li><strong>子代理委托（sub-agent delegation）</strong>：主代理只拿高层计划，子代理在干净窗口里各自消耗数万 token 深挖，最后只回传「often 1,000-2,000 tokens」的浓缩摘要。搜索细节留在子代理上下文里，主代理只做综合判断。</li><li><strong>即时检索（just-in-time retrieval）</strong>：只存轻量标识（文件路径、查询、链接），运行时按需加载；Claude Code 用 <code>CLAUDE.md</code>  upfront 加 <code>glob</code>/<code>grep</code> 漫游形成混合策略，规避过期索引。代价是运行时探索更慢，且需要给 agent 足够工具与启发式。</li></ul>
+<p>选型判据可以压缩成一句：需要跨轮保留<strong>精确状态</strong>（字段约定、未完成 bug、决策）时写笔记；需要<strong>并行扩大搜索面</strong>时派子代理；只是历史太长、旧工具输出已无用时才用清除或压缩。与本站 <a href="https://yaohehe.github.io/2026-12-23-computer_toolset_20260801-17-batch.html" class="internal-link">computer use 工具集契约层</a> 对照，工具契约管「单次调用怎么合法」，上下文合同管「多轮之后还剩下什么」。</p>
+<h2>缓存与 token 计费：压缩后的账怎么算</h2>
+<p>两处计费口径最容易看错：</p>
+<p>1. <strong>按需压缩的 <code>usage</code></strong>：官方响应示例里顶层 <code>input_tokens</code> 与 <code>output_tokens</code> 都是 0，摘要调用记在 <code>usage.iterations</code> 的 <code>compaction</code> 条目里（示例为 <code>input_tokens: 144, output_tokens: 276</code>）。官方文档明确要求：「To count what a conversation consumed, sum across <code>usage.iterations</code>, not the top-level fields.」回传块本身不产生额外压缩费用。</p>
+<p>2. <strong>阈值压缩的 <code>usage.iterations</code></strong>：开启 beta 后每个响应都带该数组，即使本次没触发压缩；触发时先有 <code>compaction</code> 迭代、再是主 <code>message</code> 迭代，顶层字段只反映非压缩迭代之和。估算下一请求大小时，若开了 prompt caching，还要把 <code>cache_read_input_tokens</code> 和 <code>cache_creation_input_tokens</code> 一并加上，因为 <code>input_tokens</code> 只算最后一个缓存断点之后的 token。</p>
+<p>3. <strong>缓存断点怎么放</strong>：在 <code>compaction</code> 块上加 <code>cache_control</code> 会在摘要后放置断点；阈值压缩文档进一步建议在 system prompt 末尾单独放一个断点，这样压缩发生时 system prompt 缓存仍有效，只需为新摘要写一条缓存项，而不是连 system prompt 一起重写。</p>
+<h2>FAQ</h2>
+<p><strong>Q：按需压缩和阈值压缩该选哪个？</strong></p>
+<p>A：官方《Compaction overview》建议「Use on-demand compaction wherever it is available」，因为应用能控制压缩时机、不必阻塞普通请求、可保留最近轮次原文与 thinking，还支持后台生成；阈值压缩适合希望在常规请求里「一个参数就自动管起来」的场景，且默认 150,000 input tokens 才触发。</p>
+<p><strong>Q：把 <code>clear_tool_uses_20250919</code> 和 <code>compact_20260112</code> 放进同一个 <code>context_management.edits</code> 是不是更稳？</strong></p>
+<p>A：不是调稳，是混用两套机制。官方只允许同一请求用一种压缩方式；按需压缩的 <code>compaction</code> 参数则明确不能与 <code>context_management</code> 同发。要精细清除旧工具结果就用上下文编辑，要摘要就用压缩，按场景二选一。</p>
+<p><strong>Q：压缩后系统提示词里的规则还生效吗？</strong></p>
+<p>A：按需压缩文档明确写着：被摘要范围内的 <code>role: "system"</code> 消息也会被一起总结，块替换后其文本指令不再自动生效，单条消息设置的 effort level 也不会延续。若规则仍重要，要在下一次新 <code>user</code> 轮之后重新发一条 <code>role: "system"</code> 消息，并从此留在历史里。</p>
+<p><strong>Q：图片和文档会随摘要保留吗？</strong></p>
+<p>A：不会。官方列出图片、文档、<code>container_upload</code> 块与抓取的 URL 在被摘要的消息里「are gone once the block replaces them」，后续还要用必须重述或重新上传。</p>
+<p><strong>Q：Python SDK 能用客户端压缩替掉服务端吗？</strong></p>
+<p>A：不建议，且路线已经收缩。上下文编辑文档写明 <code>compaction_control</code> 在 TypeScript 与 Ruby SDK 已弃用并将移除，Python SDK 在 v1.0 已删除；官方推荐用服务端压缩，并提示客户端方案在服务端工具场景下会把累计的 <code>cache_read_input_tokens</code> 算进上下文（例如 63,000 + 270,000 = 334,400），导致过早触发压缩。</p>
+<h2>取证边界与相关阅读</h2>
+<p>本文所有报错码、beta 头、默认值、阈值与行为边界均取自 2026-12-23 可访问的四份官方页面：Anthropic 工程文章《Effective context engineering for AI agents》（2025-09-29）、<code>platform.claude.com/docs/en/build-with-claude/compaction</code> 与 <code>compaction-on-demand</code> / <code>compaction-threshold</code>、<code>context-editing</code>，以及 <code>api/messages/create</code> 的错误码表（<code>anthropic-version: 2026-10-21</code>）。本地 8 组用例只验证块结构校验逻辑，<strong>没有调用真实 API</strong>，也不代表线上响应形态；不同模型与 effort level 下的摘要长度、以及各平台 beta 支持矩阵，以官方页面为准。</p>
+<p>延伸阅读（本站同系列换层）：<a href="https://yaohehe.github.io/2026-12-22-prompt-caching-125.html" class="internal-link">Prompt Caching 价签与断点落位</a>（计价与断点）、<a href="https://yaohehe.github.io/2026-12-22-strict-sdk.html" class="internal-link">strict 模式关键字边界：三家 SDK 的六个真实报错与改法</a>（输出合同）、<a href="https://yaohehe.github.io/2026-12-23-computer_toolset_20260801-17-batch.html" class="internal-link">computer use 工具集契约层</a>（桌面动作合同）。</p>
+<blockquote>说明：本文为纯技术踩坑复盘，不涉及商品推荐或联盟链接；页面模板侧栏的通用推广按钮与正文无关。</blockquote><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
