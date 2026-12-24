@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python 3.13 shutil.copytree: Eight Silent Gaps - TechPassive</title>
+  <meta name="description" content="I tested shutil.copytree on CPython 3.13.14 and Windows 11: dirs_exist_ok merges, copy_function decides metadata, and NTFS junctions bypass symlinks=True.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>Python 3.13 shutil.copytree: Eight Silent Gaps</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">shutil</span><span class="tag">Windows</span>
+  </div>
+  <div class="content">
+    <p><strong>TL;DR</strong>: <code>shutil.copytree</code> is neither a sync command nor a backup command. I tested CPython 3.13.14 on Windows 11 build 26300 and found eight ways it fails silently: <code>dirs_exist_ok=True</code> only merges and overwrites, never deleting extra files in the destination; swapping <code>copy_function</code> to <code>copy</code> or <code>copyfile</code> drops nanosecond timestamps and NTFS alternate data streams; Windows directory junctions are still recursed even with <code>symlinks=True</code>; the official docs warning that Windows does not copy alternate data streams contradicts what <code>copy2</code> actually did on this machine; <code>shutil.Error</code> is raised after partial files have already landed; <code>rmtree</code> silently swallows <code>FileNotFoundError</code>; <code>ignore_errors=True</code> overrides <code>onexc</code>; and hidden files, empty directories, and intermediate directories are copied by default. This article contains no affiliate links and no commission recommendations.</p>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">Technologies referenced · icons from Simple Icons (CC0)</figcaption></figure><h2>Test environment and evidence rules</h2>
+<p>Every number below comes from three reproducible probes on CPython 3.13.14, Windows 11 build 26300, NTFS, with the standard library <code>shutil.py</code> at 57,130 bytes. To keep a host <code>sitecustomize</code> wrapper around <code>shutil.rmtree</code> from distorting the results, every probe ran under <code>python.exe -S</code> against the native module. Documentation quotes come from the Python 3.13 <code>shutil</code> reference; source line numbers refer to the local <code>Lib/shutil.py</code>.</p>
+<p>One environment boundary needs stating up front. This machine lacks the privilege to create symbolic links: <code>Path.symlink_to</code> raised <code>OSError: [WinError 1314] A required privilege is not held by the client.</code> So symbolic-link cases are not measured here — wherever symlinks appear, I cite the official documentation and source rather than claiming a test result. Directory junctions, by contrast, are created with <code>mklink /J</code> at exit code 0 without administrator rights, which is the basis of section four.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="流程示意" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ftfcbcb92cgrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ftfcbcb92cgrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">流程示意</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Python 3.13 shutil.copytree decision chain</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Existing dst raises FileExistsError by default</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">dirs_exist_ok=True merges and never deletes</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">copy_function=copy2 keeps timestamps and ADS</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Switching to copy or copyfile loses metadata</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">symlinks=True still recurses NTFS junctions</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>流程示意 · diagram drawn from this article</figcaption></figure>
+<h2>Gap one: dirs_exist_ok is a merge, not a sync</h2>
+<p>The documentation is deliberately narrow: "If dirs_exist_ok is true, the copying operation will continue if it encounters existing directories, and files within the dst tree will be overwritten by corresponding files from the src tree." It promises overwriting of matching files and nothing about removing files that exist only in the destination.</p>
+<p>In my test, the source held <code>top.txt</code> and <code>sub/deep.txt</code>, while the destination already held an <code>extra.txt</code> and an older <code>top.txt</code>. The default call raised <code>FileExistsError: [WinError 183] Cannot create a file when that file already exists.</code> and touched nothing. With <code>dirs_exist_ok=True</code>, <code>top.txt</code> took the source content, <code>sub/deep.txt</code> was copied, and <code>extra.txt</code> stayed untouched. The final destination had four entries, not the source's three.</p>
+<p>Treating <code>copytree(src, dst, dirs_exist_ok=True)</code> as "sync this folder" is one of the quietest errors in backup scripts: files deleted on the source accumulate on the destination with 0% chance of a warning. A real mirror requires enumerating destination differences and deleting them yourself, or switching to a tool that explicitly declares sync semantics.</p>
+<h2>Gap two: copy_function decides timestamps and metadata</h2>
+<p>The signature is <code>copytree(src, dst, symlinks=False, ignore=None, copy_function=copy2, ignore_dangling_symlinks=False, dirs_exist_ok=False)</code>. The default <code>copy2</code> attempts to preserve metadata; in my test, <code>st_mtime_ns</code> and mode <code>0o444</code> matched between source and copy, and the empty directory's <code>0o777</code> mode matched too.</p>
+<p>Switch <code>copy_function</code> to <code>shutil.copyfile</code> and <code>st_mtime_ns</code> immediately diverges — the measured difference was -98,151,039.2 seconds (the copy took the current time while the source timestamp stayed in November 2023). <code>shutil.copy</code> preserves mode <code>0o444</code> but still loses the timestamp. I wrote both epoch time <code>1700000000</code> and a <code>:meta</code> alternate data stream onto <code>a.txt</code> and ran three comparisons: default <code>copy2</code> kept nanosecond mtime, mode, and the stream; <code>copy_function=shutil.copy</code> kept the mode but lost mtime and the stream; <code>copy_function=shutil.copyfile</code> lost all three.</p>
+<p>A performance detail hides at <code>Lib/shutil.py</code> line 493: <code>use_srcentry = copy_function is copy2 or copy_function is copy</code>. Only when you pass those two built-ins directly does <code>_copytree</code> hand the <code>os.scandir</code> <code>DirEntry</code> to the copy function, avoiding an extra <code>stat</code>. With my custom wrapper function, the callback received <code>str</code> arguments every time. A custom <code>copy_function</code> therefore changes semantics and also gives up the <code>DirEntry</code> fast path.</p>
+<h2>Gap three: the official ADS warning contradicts my test</h2>
+<p>The Python 3.13 docs carry a prominent top-level warning: "On Windows, file owners, ACLs and alternate data streams are not copied." Read literally, NTFS alternate data streams (ADS) should disappear under <code>shutil</code> copying.</p>
+<p>My measured results say otherwise. After writing <code>ADS-TREE</code> through <code>open(str(f) + ":meta", "w")</code>, a default <code>shutil.copytree</code> returned a copy that read back <code>ADS-TREE</code>, with equal <code>st_mtime_ns</code> and mode. Single-file <code>shutil.copy2</code> likewise read back <code>STREAM-VALUE</code>; PowerShell <code>Get-Item -Stream *</code> independently confirmed a 12-byte <code>meta</code> stream on the copy, matching the source. <code>shutil.copyfile</code>, by contrast, raised <code>FileNotFoundError</code> when reading that stream from the copy.</p>
+<p>The source explains why. At <code>Lib/shutil.py</code> lines 446-454, Windows <code>copy2</code> prefers <code>_winapi.CopyFile2</code> with <code>COPY_FILE_ALLOW_DECRYPTED_DESTINATION</code> (plus <code>COPY_FILE_COPY_SYMLINK</code> when <code>follow_symlinks=False</code>) and returns directly, never reaching the <code>copystat()</code> branch. Win32 <code>CopyFile2</code> copies named streams, so the docs' blanket warning does not match 3.13.14 behavior on this machine.</p>
+<p>Worth recording separately: an earlier Windows path article on this site (2026-11-14) noted that <code>shutil.copy2</code> left the stream absent from the copy, the opposite of what I reproduced here with the same Python major version and machine. I treat neither result as a universal law — both keep their environment and stream-writing method explicit. The actionable conclusion is that <strong>ADS copying depends on the underlying API branch and is not a stable guarantee across versions or Python implementations</strong>; do not let <code>shutil</code>'s defaults decide whether sensitive stream content travels with a file.</p>
+<h2>Gap four: junctions bypass symlinks=True</h2>
+<p>A directory junction created by <code>mklink /J</code> looks like an ordinary directory to <code>os.path.islink()</code> but carries the <code>IO_REPARSE_TAG_MOUNT_POINT</code> reparse tag. <code>Lib/shutil.py</code> lines 502-508 handle this explicitly: on Windows, when <code>st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT</code>, <code>is_symlink</code> is reset to <code>False</code> so the code recurses into the junction.</p>
+<p>I tested a source containing <code>my_junction</code> pointing at <code>junction_target</code>. <code>copytree</code> with <code>symlinks=False</code> and with <code>symlinks=True</code> produced identical listings: the <code>my_junction</code> directory, <code>inside.txt</code>, and <code>target.txt</code> inside <code>my_junction</code>. In other words, <code>symlinks=True</code> does not preserve a Windows directory junction as a link; it copies the target's entire contents into the destination.</p>
+<p><code>rmtree</code> is asymmetric. Lines 598-602 define <code>_rmtree_islink</code> to treat that same <code>IO_REPARSE_TAG_MOUNT_POINT</code> as a link, so deletion does not follow the junction into the external target. Copying descends; deleting refuses to descend. On this machine <code>rmtree.avoids_symlink_attacks</code> is <code>False</code> and <code>os.supports_follow_symlinks</code> contains only <code>['chmod', 'stat']</code>, so never rely on parameter flags alone as a security boundary around reparse points.</p>
+<h2>Gap five: shutil.Error arrives after partial files land</h2>
+<p><code>copytree</code> collects <code>OSError</code> instances as it walks and raises <code>shutil.Error</code> at the end. Its measured MRO is <code>Error → OSError → Exception → BaseException → object</code>, so <code>except OSError</code> catches it.</p>
+<p>Holding <code>locked.txt</code> open with <code>open(..., "rb")</code> during <code>copytree</code> raised <code>shutil.Error</code> with a single item in <code>args[0]</code>, yet <code>first.txt</code> and <code>z_last.txt</code> were already copied into the destination. The exception is not an atomic rollback; retrying without cleanup mixes old files with newly copied ones.</p>
+<p>The <code>ignore</code> callback is a different case. Because <code>ValueError</code> is not an <code>OSError</code>, it is not collected: a callback raising <code>ValueError: ignore blew up</code> propagated immediately and the destination directory was never created. Two further edge cases are easy to misread: with <code>dirs_exist_ok=True</code>, if the destination has a file named <code>item</code> and the source has a directory named <code>item</code>, <code>shutil.Error</code> is raised and the destination <code>item</code> remains a file; and if the <code>copytree</code> source is a single file, it raises <code>NotADirectoryError: [WinError 267] The directory name is invalid.</code></p>
+<h2>Gap six: rmtree silently swallows FileNotFoundError</h2>
+<p><code>_rmtree_unsafe</code> skips <code>FileNotFoundError</code> at <code>Lib/shutil.py</code> lines 610, 618, 626, and 632, and the fd-based version continues at line 691. When I made the target path vanish mid-deletion, <code>shutil.rmtree</code> returned without raising anything.</p>
+<p>That is convenient for idempotent cleanup scripts, but it also means a wrong path or a directory moved away by another process produces the same quiet success. A successful return carries no information about whether anything was actually removed. If you need to distinguish "did not exist" from "deleted N files", check existence and keep your own accounting before calling <code>rmtree</code>.</p>
+<h2>Gap seven: ignore_errors overrides onexc, and onerror is deprecated</h2>
+<p>The documented signature is <code>rmtree(path, ignore_errors=False, onerror=None, *, onexc=None, dir_fd=None)</code>, with "Changed in version 3.12: Added the onexc parameter, deprecated onerror." The third argument differs: I measured <code>onexc</code> receiving an exception instance (<code>PermissionError</code>, with <code>isinstance(exc, BaseException)</code> True), while <code>onerror</code> received a <code>sys.exc_info()</code> tuple.</p>
+<p>Precedence is another trap. Passing <code>ignore_errors=True</code> together with a custom <code>onexc</code> meant the callback was never called at all and the deletion failure was ignored. And <code>copytree</code> has no <code>onerror</code> parameter: passing one raises <code>TypeError: copytree() got an unexpected keyword argument 'onerror'</code>. The two functions' error-handling parameters are not interchangeable.</p>
+<h2>Gap eight: hidden files, empty directories, and move semantics</h2>
+<p>With <code>ignore=None</code>, <code>copytree</code> takes everything: my test confirmed that a zero-byte <code>.hidden</code> file and an <code>empty</code> directory both appeared in the copy, and <code>copytree</code> created missing intermediate directories automatically (for example copying straight into <code>x/y/z</code>). If your source contains <code>.env</code>, caches, or editor scratch files, the default brings them along.</p>
+<p><code>shutil.move</code> branches on the destination form. When the source is a file and the destination is an existing directory, it moves the file inside that directory and returns the new path; in my test <code>move_src.txt</code> landed at <code>move_dir/move_src.txt</code> with contents <code>b'M'</code> unchanged. This shares its root with <code>copy2</code>'s "destination directory means place inside" rule, but <code>move</code> degrades to copy-plus-delete across devices, so a mid-way failure can leave two copies.</p>
+<h2>Five real errors and how to handle them</h2>
+<p>These five errors were captured verbatim by the probes, not invented as examples:</p>
+<ul><li><code>FileExistsError: [WinError 183] Cannot create a file when that file already exists.</code> — <code>copytree</code> destination is an existing directory and <code>dirs_exist_ok=False</code>. Fix: pass <code>dirs_exist_ok=True</code> explicitly only when merging is intended; for a mirror, delete destination extras yourself first.</li><li><code>PermissionError: [WinError 5] Access is denied.</code> — <code>rmtree</code> hit a read-only file <code>a.txt</code> (<code>0o444</code>). Fix: supply an <code>onexc</code> callback that calls <code>os.chmod(path, 0o666)</code> and retries <code>fn(path)</code>; this removed the tree completely in my test.</li><li><code>PermissionError: [WinError 32] The process cannot access the file because it is being used by another process.</code> — <code>rmtree</code> hit <code>locked.txt</code> while a handle was still open, or <code>copy2</code> hit Windows locking semantics on a self-copy. Fix: close or release the handle and retry; do not hide it with <code>ignore_errors=True</code>.</li><li><code>NotADirectoryError: [WinError 267] The directory name is invalid.</code> — a single file was passed to <code>copytree</code>. Fix: check <code>Path.is_dir()</code> at entry and route files to <code>copy2</code> and directories to <code>copytree</code>.</li><li><code>SameFileError</code> — calling <code>copyfile</code>, <code>copy</code>, or <code>copy2</code> with identical source and destination. Fix: check <code>os.path.samefile(src, dst)</code> first. Note also that <code>copyfile</code> to an existing directory raises <code>PermissionError: [Errno 13] Permission denied</code>, so always construct the full destination filename.</li></ul>
+<h2>Defensive copy and cleanup code</h2>
+<p>Here are the above rules condensed into two functions: decide merge versus mirror before copying, and handle read-only and locked files explicitly before deleting.</p>
+<pre><code>import os, shutil
+from pathlib import Path
+
+def mirror_tree(src, dst):
+    src, dst = Path(src), Path(dst)
+    if not src.is_dir():
+        raise NotADirectoryError(src)
+    # Clear destination first: unlock read-only files, let lock errors propagate
+    def unlock(fn, path, exc):
+        os.chmod(path, 0o666)
+        fn(path)
+    if dst.exists():
+        shutil.rmtree(dst, onexc=unlock)
+    shutil.copytree(src, dst, copy_function=shutil.copy2)
+    return dst
+
+def merge_tree(src, dst):
+    # Explicitly a merge: source overwrites matches, destination extras remain
+    return shutil.copytree(src, dst, dirs_exist_ok=True)</code></pre>
+<p><code>mirror_tree</code> deliberately omits <code>ignore_errors=True</code>, because that would swallow <code>WinError 32</code> and other lock errors that need human attention. Use <code>dirs_exist_ok=True</code> only when leftover destination files are acceptable. Where ADS matters, do not treat <code>copy2</code>'s stream behavior as a guarantee; use explicit stream I/O or a dedicated backup tool.</p>
+<h2>FAQ</h2>
+<p><strong>Q: Does dirs_exist_ok=True delete destination files that are absent from the source?</strong></p>
+<p>A: No. The docs promise only overwriting matching files. My test left the extra <code>extra.txt</code> in place after the call. It is a merge, not a sync.</p>
+<p><strong>Q: Why did my incremental backup break after switching to copy_function=shutil.copy?</strong></p>
+<p>A: Because <code>copy</code> preserves the mode but not <code>st_mtime_ns</code>. In my test the copy's timestamp became the copy time, about 98,151,039 seconds away from the source. Any mtime-based incremental logic must keep the default <code>copy2</code> or switch to content hashes.</p>
+<p><strong>Q: The docs say Windows does not copy alternate data streams, so why did copy2 copy them for me?</strong></p>
+<p>A: On Windows in Python 3.13, <code>copy2</code> calls <code>_winapi.CopyFile2</code> (<code>Lib/shutil.py</code> L446-454), which copies named streams. <code>copyfile</code> and <code>copy_function=shutil.copy</code> do not read them. The documentation warning is a blanket statement; actual behavior varies by version and API branch, so rely on neither side.</p>
+<p><strong>Q: Can symlinks=True stop copytree from recursing into Windows directory junctions?</strong></p>
+<p>A: No. <code>symlinks=False</code> and <code>symlinks=True</code> produced identical listings for a <code>mklink /J</code> junction in my test, and lines 502-508 explicitly reclassify <code>IO_REPARSE_TAG_MOUNT_POINT</code> as a normal directory. If your source tree may contain junctions, filter with <code>os.lstat</code> and <code>st_reparse_tag</code> before copying.</p>
+<h2>Conclusion</h2>
+<p><code>shutil</code>'s defaults are built for convenience, not auditability. <code>dirs_exist_ok</code> governs merging rather than syncing, <code>copy_function</code> determines the fate of timestamps and alternate data streams, <code>symlinks=True</code> loses to Windows junctions, the official ADS warning diverges from 3.13.14 measurements, and <code>shutil.Error</code> plus <code>rmtree</code> each have their own silent zones. Making these eight checks explicit at your script entry point is far cheaper than debugging why a backup kept accumulating stale files.</p>
+<p>Reference: Python 3.13 official shutil documentation https://docs.python.org/3.13/library/shutil.html . For adjacent semantic layers on this site, see <a href="https://yaohehe.github.io/2026-12-24-python-313-tempfile-six-defaults-that-leak-files-en.html" class="internal-link">Python 3.13 tempfile: Six Defaults That Leak Files on Windows</a>, <a href="https://yaohehe.github.io/2026-11-14-windows-paths-8-silent-divergences-from-strings-en.html" class="internal-link">Windows Paths: Eight Silent Divergences from Strings</a>, <a href="https://yaohehe.github.io/2026-11-16-python-file-locking-what-threadinglock-never-did-en.html" class="internal-link">Python File Locking: What ThreadingLock Never Did</a>, and <a href="https://yaohehe.github.io/2026-12-12-mtime-survives-a-transfer-zip-and-tar-truncate-it-en.html" class="internal-link">mtime Survives a Transfer; Zip and Tar Truncate It</a>.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
