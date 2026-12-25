@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python 3.13 shutil 复制目录树：八个静默漏项与五个真实报错 - TechPassive</title>
+  <meta name="description" content="我在 Windows 11 与 CPython 3.13.14 实测 shutil.copytree 与 rmtree：dirs_exist_ok 是合并不清空，copy_function 决定时间戳与备用数据流，联接点绕过 symlinks=True，copy2 的 ADS 行为与文档警告相反，附五个真实报错。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>Python 3.13 shutil 复制目录树八个静默漏项</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">shutil</span><span class="tag">Windows</span>
+  </div>
+  <div class="content">
+    <p><strong>TL;DR</strong>：<code>shutil.copytree</code> 不是同步命令，也不是备份命令。我实际测试 CPython 3.13.14 与 Windows 11 build 26300 后确认八个容易静默出错的点：<code>dirs_exist_ok=True</code> 只合并覆盖、不删除目标多余文件；<code>copy_function</code> 换成 <code>copy</code> 或 <code>copyfile</code> 会丢纳秒级时间戳与 NTFS 备用数据流；Windows 目录联接点在 <code>symlinks=True</code> 下照样被递归；官方文档「Windows 不复制备用数据流」的警告与本机 <code>copy2</code> 实测相反；<code>shutil.Error</code> 抛出时部分文件已经落盘；<code>rmtree</code> 静默吞掉 <code>FileNotFoundError</code>；<code>ignore_errors=True</code> 会压过 <code>onexc</code>；默认连隐藏文件、空目录与中间目录一起复制。本文不含联盟链接或佣金推荐。</p>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>测试环境与判据</h2>
+<p>所有数字来自三组可复现探针，运行于 CPython 3.13.14、Windows 11 build 26300、NTFS 分区，标准库 <code>shutil.py</code> 大小 57,130 字节。为避免宿主机 <code>sitecustomize</code> 对 <code>shutil.rmtree</code> 的包装影响结论，探针全部以 <code>python.exe -S</code> 启动，直接调用原生实现。文档口径取自 Python 3.13 官方 <code>shutil</code> 库页面，源码行号取自本机 <code>Lib/shutil.py</code>。</p>
+<p>需要提前说明一个环境约束：本机没有创建符号链接的特权，实测 <code>Path.symlink_to</code> 抛 <code>OSError: [WinError 1314] 客户端没有所需的特权。</code>，所以涉及符号链接的用例无法覆盖，凡提到符号链接的地方都只引用官方文档和源码，不冒充实测。反过来，<code>mklink /J</code> 建目录联接点返回 0，不需要管理员权限，这也是下文第四节的实测基础。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="流程示意" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft8e87cad0grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ft8e87cad0grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">流程示意</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Python 3.13 shutil 目录树复制决策链</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">目标已存在时默认抛 FileExistsError</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">dirs_exist_ok=True 是合并覆盖而非清空</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">默认 copy_function=copy2 保留时间戳与流</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">换 copy 或 copyfile 会丢元数据</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">symlinks=True 仍下钻 Windows 联接点</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>流程示意 · 依据本文步骤自绘示意图</figcaption></figure>
+<h2>静默漏项一：dirs_exist_ok 是合并不清空</h2>
+<p>官方原文写得很克制：「If dirs_exist_ok is true, the copying operation will continue if it encounters existing directories, and files within the dst tree will be overwritten by corresponding files from the src tree.」它只承诺覆盖同名文件，没有任何「删除目标多余项」的语义。</p>
+<p>我的实测把源目录放 <code>top.txt</code> 与 <code>sub/deep.txt</code>，目标目录预先放一个 <code>extra.txt</code> 和旧的 <code>top.txt</code>。默认调用抛 <code>FileExistsError: [WinError 183] 当文件已存在时，无法创建该文件。</code>，一个文件都没动；加上 <code>dirs_exist_ok=True</code> 后，<code>top.txt</code> 被源内容覆盖、<code>sub/deep.txt</code> 复制成功，而 <code>extra.txt</code> 原封不动留在目标里。整个目录最终是四个条目，不是源目录的三个。</p>
+<p>把 <code>copytree(src, dst, dirs_exist_ok=True)</code> 当成「同步目录」是备份脚本里最隐蔽的一类错误：源端删掉的文件会在目标端越积越多，而且没有任何报错。要做真正的镜像同步，必须自己先枚举目标差异再删除，或者换用明确声明同步语义的工具。</p>
+<h2>静默漏项二：copy_function 决定时间戳与元数据</h2>
+<p><code>copytree</code> 的签名是 <code>copytree(src, dst, symlinks=False, ignore=None, copy_function=copy2, ignore_dangling_symlinks=False, dirs_exist_ok=False)</code>。默认 <code>copy2</code> 会尝试保留元数据，实测源与副本的 <code>st_mtime_ns</code> 及权限位 <code>0o444</code> 完全一致，空目录权限 <code>0o777</code> 也一致。</p>
+<p>一旦把 <code>copy_function</code> 换成 <code>shutil.copyfile</code>，<code>st_mtime_ns</code> 立刻不相等，实测差值约 -98,151,039.2 秒（副本变成复制时刻，源时间戳停在 2023 年 11 月）。换成 <code>shutil.copy</code> 则保住权限位 <code>0o444</code>，但仍丢时间戳。我在源目录的 <code>a.txt</code> 上同时写入 <code>1700000000</code> epoch 时间与 <code>:meta</code> 备用数据流，三组对照的结果是：默认 <code>copy2</code> 保留纳秒时间戳、权限位和流；<code>copy_function=shutil.copy</code> 保留权限位但丢时间戳与流；<code>copy_function=shutil.copyfile</code> 三者全丢。</p>
+<p>还有一条性能层面的细节藏在 <code>Lib/shutil.py</code> 第 493 行：<code>use_srcentry = copy_function is copy2 or copy_function is copy</code>。只有直接传这两个内置函数时，<code>_copytree</code> 才把 <code>os.scandir</code> 得到的 <code>DirEntry</code> 传给复制函数，省掉一次 <code>stat</code>；我传自定义包装函数时，回调收到的参数类型统一是 <code>str</code>。所以自定义 <code>copy_function</code> 不只是语义变化，也放弃了 <code>DirEntry</code> 快路径。</p>
+<h2>静默漏项三：官方文档的 ADS 警告与本机实测相反</h2>
+<p>Python 3.13 官方文档顶部有一条醒目的 Warning：「On Windows, file owners, ACLs and alternate data streams are not copied.」按这句话，NTFS 备用数据流（ADS）在 <code>shutil</code> 复制时应一路丢失。</p>
+<p>我实际测试的结果却相反。用 <code>open(str(f) + ":meta", "w")</code> 写入 <code>ADS-TREE</code> 后，<code>shutil.copytree</code> 默认调用产出的副本读回 <code>ADS-TREE</code>，<code>st_mtime_ns</code> 与权限位也相等；<code>shutil.copy2</code> 单文件复制同样读回 <code>STREAM-VALUE</code>，PowerShell <code>Get-Item -Stream *</code> 复核显示副本的 <code>meta</code> 流长度 12 字节，与源文件一致；而 <code>shutil.copyfile</code> 副本读该流直接抛 <code>FileNotFoundError</code>。</p>
+<p>原因可以在源码里定位：<code>Lib/shutil.py</code> 第 446 至 454 行，Windows 上 <code>copy2</code> 优先调用 <code>_winapi.CopyFile2</code>，带 <code>COPY_FILE_ALLOW_DECRYPTED_DESTINATION</code>（<code>follow_symlinks=False</code> 时再加 <code>COPY_FILE_COPY_SYMLINK</code>）后直接返回，根本不走 <code>copystat()</code> 分支。Win32 <code>CopyFile2</code> 会复制命名数据流，于是文档那句总括性警告与本机 3.13.14 行为不一致。</p>
+<p>值得单独记一笔：站内 2026-11-14 的 Windows 路径语义篇曾记录「<code>shutil.copy2</code> 后副本无该流」，与本篇在同机同 Python 大版本上的复现结论相反。我没有把任何一边当成普适定律，两处都保留环境与流写法；可执行的结论是——<strong>ADS 是否被复制取决于底层 API 分支，不能当作跨版本、跨 Python 实现的稳定保证</strong>，敏感数据不要靠 <code>shutil</code> 的默认值来决定是否带走流内容。</p>
+<h2>静默漏项四：Windows 联接点绕过 symlinks=True</h2>
+<p><code>mklink /J</code> 创建的目录联接点在 <code>os.path.islink()</code> 看来是普通目录，但内部带 <code>IO_REPARSE_TAG_MOUNT_POINT</code> 重解析标签。<code>Lib/shutil.py</code> 第 502 至 508 行对此有专门处理：在 Windows 上若 <code>st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT</code>，就把 <code>is_symlink</code> 改回 <code>False</code>，意图是「递归进联接点」。</p>
+<p>实测用一个指向 <code>junction_target</code> 的 <code>my_junction</code> 做源：<code>symlinks=False</code> 与 <code>symlinks=True</code> 两次 <code>copytree</code> 产出的目录清单完全一样，都是 <code>my_junction</code> 目录、<code>inside.txt</code> 以及 <code>my_junction</code> 下的 <code>target.txt</code>。也就是说，<code>symlinks=True</code> 在 Windows 上并不能把目录联接点保留成链接，而是把目标目录内容整棵复制进副本。</p>
+<p>更不对称的是 <code>rmtree</code>：第 598 至 602 行的 <code>_rmtree_islink</code> 把同一个 <code>IO_REPARSE_TAG_MOUNT_POINT</code> 判为链接，因此不会顺着联接点删除外部目标。复制会下钻，删除不下钻，两边规则相反。加上本机 <code>rmtree.avoids_symlink_attacks</code> 为 <code>False</code>、<code>os.supports_follow_symlinks</code> 只有 <code>['chmod', 'stat']</code>，涉及重解析点的目录树不要只靠参数开关来赌安全边界。</p>
+<h2>静默漏项五：报错被收进 shutil.Error 而副本已落盘</h2>
+<p><code>copytree</code> 在遍历过程中把 <code>OSError</code> 收集起来，最后统一抛 <code>shutil.Error</code>。它的继承链实测为 <code>Error → OSError → Exception → BaseException → object</code>，因此 <code>except OSError</code> 能接住它。</p>
+<p>实测把 <code>locked.txt</code> 用 <code>open(..., "rb")</code> 占用后调用 <code>copytree</code>，抛出 <code>shutil.Error</code> 且 <code>args[0]</code> 只有 1 条记录，但目标目录里 <code>first.txt</code> 与 <code>z_last.txt</code> 都已成功复制，只有 <code>locked.txt</code> 缺席。也就是说，异常不等于「原子回滚」，重试前若不做清理，旧文件会与补复制的文件混在一起。</p>
+<p>反过来，<code>ignore</code> 回调不是 <code>OSError</code>，不在收集范围内：让回调抛 <code>ValueError: ignore blew up</code>，异常立即向外传播，目标目录根本没有被创建。还有两个容易混淆的边界：<code>dirs_exist_ok=True</code> 时若目标已有同名文件 <code>item</code>、源却是目录 <code>item</code>，会抛 <code>shutil.Error</code> 且目标的 <code>item</code> 仍是文件；而 <code>copytree</code> 的源若是一个单文件，直接抛 <code>NotADirectoryError: [WinError 267] 目录名称无效。</code>。</p>
+<h2>静默漏项六：rmtree 静默吞掉 FileNotFoundError</h2>
+<p><code>_rmtree_unsafe</code> 在 <code>Lib/shutil.py</code> 第 610、618、626、632 行对 <code>FileNotFoundError</code> 一律跳过，第 691 行在 fd 版本里同样 <code>continue</code>。实测在删除过程中让目标路径消失，<code>shutil.rmtree</code> 不报任何错，安静返回。</p>
+<p>这个设计对「删完就没了」的清理脚本是好事，但它同时意味着：如果你传错了一个不存在的路径，或者目录在并发下已被别的进程挪走，删除成功的返回值并不包含「我确实删掉了什么」的信息。需要区分「本来就不存在」和「删掉了 N 个文件」时，必须在调用前自己做存在性检查并记账，而不是靠 <code>rmtree</code> 的异常。</p>
+<h2>静默漏项七：ignore_errors 压过 onexc，onerror 已弃用</h2>
+<p>官方文档给出的 <code>rmtree</code> 签名是 <code>rmtree(path, ignore_errors=False, onerror=None, *, onexc=None, dir_fd=None)</code>，并注明「Changed in version 3.12: Added the onexc parameter, deprecated onerror」。两者第三个参数形态不同：我实测 <code>onexc</code> 收到的是异常实例（<code>PermissionError</code>，<code>isinstance(exc, BaseException)</code> 为 True），<code>onerror</code> 收到的是 <code>sys.exc_info()</code> 三元组（<code>tuple</code> 为 True）。</p>
+<p>优先级也容易踩坑：同时传 <code>ignore_errors=True</code> 与自定义 <code>onexc</code> 时，回调一次都不会被调用，删除失败被直接忽略。而 <code>copytree</code> 根本没有 <code>onerror</code> 参数，传进去会抛 <code>TypeError: copytree() got an unexpected keyword argument 'onerror'</code> —— 两个函数的错误处理参数不能互相套用。</p>
+<h2>静默漏项八：默认复制隐藏文件与空目录，move 分叉</h2>
+<p><code>ignore=None</code> 时，<code>copytree</code> 会照单全收：实测 <code>.hidden</code> 零字节文件与 <code>empty</code> 空目录都出现在副本里，<code>copytree</code> 还会自动创建不存在的中间目录（例如直接复制到 <code>x/y/z</code>）。如果你的源目录里有 <code>.env</code>、缓存目录或编辑器临时文件，默认行为是把它们一起带到目标端。</p>
+<p><code>shutil.move</code> 的语义则取决于目标形态：源是单个文件、目标是已存在目录时，它把文件移进该目录内部并返回新路径；实测 <code>move_src.txt</code> 落到 <code>move_dir/move_src.txt</code>，内容 <code>b'M'</code> 不变。这一条与 <code>copy2</code> 把目标目录当成「放进目录里」的规则同源，但 <code>move</code> 在跨设备时会退化为复制加删除，中途失败可能留下两份。</p>
+<h2>五个真实报错与处置</h2>
+<p>下面五条都是探针里真实捕获的报错，不是构造样例：</p>
+<ul><li><code>FileExistsError: [WinError 183] 当文件已存在时，无法创建该文件。</code> —— <code>copytree</code> 目标是已存在目录且 <code>dirs_exist_ok=False</code>。处置：确认要合并覆盖再显式传 <code>dirs_exist_ok=True</code>；若要镜像，先自行删除目标多余项。</li><li><code>PermissionError: [WinError 5] 拒绝访问。</code> —— <code>rmtree</code> 遇到只读文件 <code>a.txt</code>（<code>0o444</code>）。处置：传 <code>onexc</code> 回调，在回调里 <code>os.chmod(path, 0o666)</code> 后重调 <code>fn(path)</code>；实测这样可完整删净。</li><li><code>PermissionError: [WinError 32] 另一个程序正在使用此文件，进程无法访问。</code> —— <code>rmtree</code> 遇到仍被句柄打开的 <code>locked.txt</code>，或 <code>copy2</code> 对自身重复复制时的 Windows 锁语义。处置：先关闭或释放句柄再重试，不要靠 <code>ignore_errors=True</code> 掩盖。</li><li><code>NotADirectoryError: [WinError 267] 目录名称无效。</code> —— 把单个文件传给 <code>copytree</code>。处置：入口先用 <code>Path.is_dir()</code> 判断，文件或目录分流到 <code>copy2</code> / <code>copytree</code>。</li><li><code>SameFileError</code> —— 对同一路径调用 <code>copyfile</code>、<code>copy</code> 或 <code>copy2</code>。处置：先做 <code>os.path.samefile(src, dst)</code> 判断；另外 <code>copyfile</code> 目标是已存在目录时还会抛 <code>PermissionError: [Errno 13] Permission denied</code>，需要显式拼出目标文件名。</li></ul>
+<h2>可直接抄的备份与清理写法</h2>
+<p>把上面的判据收成两段防御式代码：复制前决定「合并还是镜像」，删除前显式处理只读与占用。</p>
+<pre><code>import os, shutil
+from pathlib import Path
+
+def mirror_tree(src, dst):
+    src, dst = Path(src), Path(dst)
+    if not src.is_dir():
+        raise NotADirectoryError(src)
+    # 先清目标：只读文件由 onexc 解锁后重试，占用文件照常上抛
+    def unlock(fn, path, exc):
+        os.chmod(path, 0o666)
+        fn(path)
+    if dst.exists():
+        shutil.rmtree(dst, onexc=unlock)
+    shutil.copytree(src, dst, copy_function=shutil.copy2)
+    return dst
+
+def merge_tree(src, dst):
+    # 明确知道这是合并：源覆盖同名，目标多余文件保留
+    return shutil.copytree(src, dst, dirs_exist_ok=True)</code></pre>
+<p>注意 <code>mirror_tree</code> 里没有使用 <code>ignore_errors=True</code>，因为那会吞掉 <code>WinError 32</code> 这类真正需要人工介入的占用错误；<code>dirs_exist_ok=True</code> 只在明确接受「目标残留文件」时使用。涉及 ADS 的场景，不要把 <code>copy2</code> 的流复制行为当作保证，必要时用显式流读写或专用备份工具。</p>
+<h2>常见问答</h2>
+<p><strong>Q：dirs_exist_ok=True 会自动删掉目标里源没有的文件吗？</strong></p>
+<p>A：不会。官方文档只承诺覆盖同名文件，实测目标多余的 <code>extra.txt</code> 在调用后仍然保留。它是合并，不是同步。</p>
+<p><strong>Q：为什么我用 copy_function=shutil.copy 后，备份脚本的增量判断全部失效？</strong></p>
+<p>A：因为 <code>copy</code> 只复制权限位而不保留 <code>st_mtime_ns</code>。实测副本时间戳变成复制时刻，与源相差约 98,151,039 秒。凡按 mtime 判增量的流程都必须保留默认 <code>copy2</code>，或改用内容哈希。</p>
+<p><strong>Q：官方文档说 Windows 不复制备用数据流，为什么我实际测出 copy2 复制了？</strong></p>
+<p>A：Python 3.13 的 Windows <code>copy2</code> 走 <code>_winapi.CopyFile2</code>（<code>Lib/shutil.py</code> L446-454），该 API 会复制命名流；而 <code>copyfile</code> 与换用 <code>copy_function=shutil.copy</code> 的链路读不到 ADS。文档警告是总括性描述，具体到版本与 API 分支会有差异，因此不要依赖任一侧。</p>
+<p><strong>Q：symlinks=True 能阻止 copytree 递归进 Windows 目录联接点吗？</strong></p>
+<p>A：不能。实测 <code>symlinks=False</code> 与 <code>symlinks=True</code> 对 <code>mklink /J</code> 联接点产出完全相同的目录清单，源码 L502-508 明确把 <code>IO_REPARSE_TAG_MOUNT_POINT</code> 改判为普通目录。若源树可能含联接点，需要先用 <code>os.lstat</code> 和 <code>st_reparse_tag</code> 做白名单筛选。</p>
+<h2>结论</h2>
+<p><code>shutil</code> 的默认值是为「方便」而不是为「可审计」设计的。<code>dirs_exist_ok</code> 管合并不管同步，<code>copy_function</code> 决定元数据与备用数据流的命运，<code>symlinks=True</code> 在 Windows 联接点前失效，官方警告与 3.13.14 实测在 ADS 上已经出现分歧，<code>shutil.Error</code> 与 <code>rmtree</code> 的错误处理又各有静默区。把这八条写成脚本入口的显式判断，比事后对着「为什么备份多了旧文件」排查要便宜得多。</p>
+<p>参考：Python 3.13 官方 shutil 文档 https://docs.python.org/3.13/library/shutil.html ；相关站内实测可见 <a href="https://yaohehe.github.io/2026-12-24-python-313-tempfile-windows.html" class="internal-link">Python 3.13 tempfile 六个默认值</a>、<a href="https://yaohehe.github.io/2026-11-14-windows-path-8.html" class="internal-link">Windows 路径与文件名八个静默分歧</a>、<a href="https://yaohehe.github.io/2026-11-16-python-file-lock.html" class="internal-link">Python 文件锁与 ThreadingLock</a>、<a href="https://yaohehe.github.io/2026-12-12-mtime-zip-tar.html" class="internal-link">mtime 在 zip 与 tar 中的截断</a>。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
