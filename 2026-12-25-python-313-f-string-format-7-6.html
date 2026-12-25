@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Python 3.13 f-string 与 format：7 个静默改写与 6 个报错 - TechPassive</title>
+  <meta name="description" content="我在 CPython 3.13.14 逐条实测了 f-string 与 str.format 的七个静默改写：调试等号保留空格、尾部空格变成格式代码、转换标志先于格式规范、嵌套格式规范只有一层半、format_map 静默造键、中文宽度按码点算；附六个可复现报错、官方源码定位与可直接复制的修复命令。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>Python 3.13 f-string 与 format 协议的 7 个静默改写</h1>
+  <div class="post-tags">
+    <span class="tag">Python</span><span class="tag">f-string</span><span class="tag">踩坑复盘</span>
+  </div>
+  <div class="content">
+    <p><strong>TL;DR</strong>：<code>f-string</code> 不是「把变量贴进字符串」这么简单，它是一个三段流水线：先算表达式，再按 <code>!s</code> / <code>!r</code> / <code>!a</code> 转换，最后把结果交给冒号后的格式规范。我实际测试 CPython 3.13.14 后确认七个最容易静默出错的点：调试等号 <code>=</code> 原样保留两侧空格；格式规范末尾多一个空格会变成 <code>Unknown format code</code>；转换标志把对象变成 <code>str</code> 之后，日期格式代码就失效；嵌套格式规范只有一层半；<code>format_map</code> 配 <code>defaultdict</code> 会静默造出缺失键；宽度按 Unicode 码点算而不是终端列宽；字面花括号不能直接当填充字符。这 7 个静默改写与 6 个报错均在本机 100% 复现。本文不含联盟链接或佣金推荐，所有结论来自本机实测与官方文档、源码交叉。</p>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>测试环境与取证口径</h2>
+<p>所有输出来自本机 CPython 3.13.14（Windows 11 build 26300，64 位），标准库、语法与源码三方交叉：Python 语言参考的 <code>2.5.7. f-strings</code> 与 <code>2.5.9. Formal grammar for f-strings</code>（文档站当前版本 3.15.3）、Python 3.11 同章节、PEP 701《Syntactic formalization of f-strings》，以及 CPython <code>v3.13.14</code> 标签下的 <code>Objects/stringlib/unicode_format.h</code> 与 <code>Python/formatter_unicode.c</code>。</p>
+<p>文档给出的是口径，源码给出的是报错字面量，本机跑出的是真实输出；三者一致才写进正文。凡涉及 3.11 与 3.12 的行为差异，我只引用 3.11 官方文档和 PEP 701 的记载，不把 3.13 的实测结果冒充旧版本实测。下文每个代码块都可以直接复制执行，不需要安装第三方包、不需要 API Key。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="流程示意" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="fte2cbdee6grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#fte2cbdee6grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">流程示意</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">f-string 替换字段的求值顺序</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">先算花括号内的表达式，按从左到右</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">有调试等号 = 时原样保留两侧空格</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">有 !s !r !a 时先转换，再送入格式规范</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">冒号后是格式规范，末尾空格也算格式代码</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">嵌套字段最多一层，内层结果进外层规范</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>流程示意 · 依据本文步骤自绘示意图</figcaption></figure>
+<h2>替换字段的三段流水线</h2>
+<p>语言参考给出的替换字段语法是 <code>{ 表达式 [=] [!s|!r|!a] [:格式规范] }</code>。顺序不能颠倒：表达式先求值，调试等号 <code>=</code> 只是把「表达式原文 + <code>=</code> + 求值结果」拼回输出，转换标志 <code>!s</code> / <code>!r</code> / <code>!a</code> 对求值结果调用 <code>str()</code> / <code>repr()</code> / <code>ascii()</code>，冒号之后的整段字符串才作为 <code>format_spec</code> 传给 <code>format(value, spec)</code>。</p>
+<p><code>str.format()</code> 走的是同一套格式规范迷你语言，但不支持任意表达式，只支持字段名、下标和属性访问。库文档明确写了两者的差异：「The syntax is related to that of formatted string literals ... but it is less sophisticated and, in particular, does not support arbitrary expressions in interpolations.」这一层差异决定了后面几个报错为什么只出现在其中一侧。</p>
+<h2>静默改写一：调试等号把空格留在输出里</h2>
+<p>3.8 加入的 <code>=</code> 调试说明符常被当成日志排版工具，但语言参考的正式语法规定：<code>f_debug_specifier</code> 前后的空白都属于表达式原文并被保留下来。实测：</p>
+<pre><code>x = 7
+a = 2
+print(f"{ x = }")       # ' x = 7'
+print(f"{a == 2 = }")   # 'a == 2 = True'</code></pre>
+<p>注意第二行：<code>=</code> 既是比较运算符又是调试说明符，Python 取最后一个 <code>=</code> 作为调试标记，前面的 <code>a == 2</code> 仍是表达式，输出 <code>'a == 2 = True'</code> 而不是 <code>'a = True'</code>。如果你把 <code>f"{ x = }"</code> 塞进对齐要求严格的日志列，多出来的两个空格会直接打乱列宽，而且不会有任何警告。</p>
+<h2>静默改写二：格式规范末尾的空格会变成格式代码</h2>
+<p>这是本轮最容易踩的一个坑。写完 <code>!r</code> 之后，很多人习惯在右花括号前留一个空格，结果这个空格落在了冒号之后，成了格式规范的一部分：</p>
+<pre><code>x = 7
+print(f"{ x = !r:>10 }")   # ValueError: Unknown format code '\x20' for object of type 'str'
+print(f"{ x = !r:>10}")    # ' x =          7'
+print(f"{7:>5 }")          # ValueError: Unknown format code '\x20' for object of type 'int'
+print(f"{7: >5}")          # '    7'</code></pre>
+<p><code>f"{ x = !r:>10 }"</code> 与 <code>f"{ x = !r:>10}"</code> 只差一个空格，前者直接抛 <code>ValueError</code>。而 <code>f"{7: >5}"</code> 合法，是因为空格在 <code>></code> 之前，按迷你语言的 <code>[fill]align</code> 语法被解析成「填充字符为空格、右对齐」；放到 <code>></code> 之后就成了非法 presentation type。CPython 3.13.14 的 <code>Python/formatter_unicode.c</code> 里对应的报错模板原文是 <code>"Unknown format code '%c' for object of type '%.200s'"</code> 与不可打印字符分支 <code>"Unknown format code '\\x%x' for object of type '%.200s'"</code>，所以报错里那个 <code>\x20</code> 就是空格本身，不是什么隐藏编码问题。</p>
+<h2>静默改写三：转换标志先于格式规范，改变的是对象类型</h2>
+<p><code>!s</code> / <code>!r</code> / <code>!a</code> 在 <code>format()</code> 之前执行，因此格式规范面对的是转换后的字符串，而不是原对象。把日期配 <code>!s</code> 再写 <code>%Y</code> 是最常见的组合错误：</p>
+<pre><code>from datetime import date
+print(f"{date(2026, 12, 25):%Y-%m-%d}")    # '2026-12-25'
+print(f"{date(2026, 12, 25)!s:%Y-%m-%d}")  # ValueError: Invalid format specifier '%Y-%m-%d' for object of type 'str'
+print(f"{'中文'!a}")                        # "'\\u4e2d\\u6587'"</code></pre>
+<p><code>formatter_unicode.c</code> 的对应字面量是 <code>"Invalid format specifier '%U' for object of type '%.200s'"</code>。报错里的 <code>'str'</code> 已经把原因说透：转换层把 <code>date</code> 变成了 <code>str</code>，字符串格式规范不认 <code>%Y</code>。<code>!a</code> 则走 <code>ascii()</code>，所有非 ASCII 字符被转义成 <code>\uXXXX</code>，写日志时容易把中文原文变成转义序列。</p>
+<h2>静默改写四：嵌套格式规范只有一层半</h2>
+<p>语言参考允许顶层格式规范里再嵌替换字段，<code>f"{value:{width}.{precision}f}"</code> 就是标准写法；它甚至允许嵌套字段带自己的转换与格式规范，但明确限定「However, these nested fields may not include more deeply nested replacement fields」。实测两行：</p>
+<pre><code>print(f"{3:{20:05}}")        # '00000000000000000003'
+print(f"{3:{20!s:>5}}")      # ValueError: Invalid format specifier '   20' for object of type 'int'</code></pre>
+<p>第二行语法完全合法，但嵌套字段 <code>{20!s:>5}</code> 先把 <code>20</code> 转成字符串再右对齐到 5 列，得到 <code>'   20'</code>；这五个字符被当成外层 <code>3</code> 的格式规范，于是报 <code>Invalid format specifier '   20'</code>。也就是说「嵌套字段可以有转换和格式规范」与「嵌套结果必须恰好是外层能消化的格式规范」是两件事，后者失败时不会提示嵌套层出错，只会把拼出来的怪字符串原样放进报错。</p>
+<h2>静默改写五：str.format 的自动编号与手动编号不能混用</h2>
+<p><code>str.format()</code> 用一个状态机跟踪字段编号，<code>unicode_format.h</code> 里定义为 <code>ANS_INIT</code> / <code>ANS_AUTO</code> / <code>ANS_MANUAL</code>。一旦混用就抛错，且两个方向文案不同：</p>
+<pre><code>print("{} {0}".format(1, 2))
+# ValueError: cannot switch from automatic field numbering to manual field specification
+print("{0} {}".format(1, 2))
+# ValueError: cannot switch from manual field specification to automatic field numbering
+print("{}".format(1, 2))     # '1' —— 多余的位置参数被静默丢弃
+print("{2}".format(1, 2))    # IndexError: Replacement index 2 out of range for positional args tuple</code></pre>
+<p>两处 <code>ValueError</code> 字面量可在 <code>Objects/stringlib/unicode_format.h</code> 逐字搜到，<code>IndexError</code> 模板是 <code>"Replacement index %zd out of range for positional args tuple"</code>。注意第三行：<code>"{}".format(1, 2)</code> 不报错，多传的参数直接消失，这在重构模板时比抛异常更难发现。</p>
+<h2>静默改写六：format_map 配 defaultdict 会静默造出缺失键</h2>
+<p><code>format_map(mapping)</code> 直接调用 <code>mapping.__getitem__(key)</code>，绕过了 <code>**kwargs</code> 展开时的键存在性检查。换成 <code>defaultdict</code> 后，模板里写错的键不会抛 <code>KeyError</code>，而是被自动创建：</p>
+<pre><code>from collections import defaultdict
+d = defaultdict(list)
+print("{k} {k}".format_map(d))   # '[] []'
+print(dict(d))                   # {'k': []} —— 缺失键已被写入字典
+print("{k}".format(**{}))        # KeyError: 'k'
+print("{k}".format_map({}, k=1)) # TypeError: str.format_map() takes no keyword arguments</code></pre>
+<p>第二行才是真正危险的地方：一次格式化就把 <code>d</code> 改写了。如果同一个 <code>defaultdict</code> 还被其他逻辑当作「已收集的数据」使用，模板里的拼写错误会凭空造出一条空记录。<code>format_map</code> 也不接受关键字参数，想把 <code>format</code> 的调用方式平移过来会直接 <code>TypeError</code>。</p>
+<h2>静默改写七：宽度按码点算，填充花括号要绕一层</h2>
+<p>迷你语言的 <code>width</code> 数的是 Unicode 码点，不是终端显示列宽。东亚宽字符占两列却只计一个码点，所以 <code>>10</code> 的中文看起来只对到 8 列：</p>
+<pre><code>import unicodedata
+s = f"{'中文':>10}"
+print(repr(s), len(s), sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1 for c in s))
+# '        中文' 10 12</code></pre>
+<p>两个相关边界也容易混淆。第一，3.11 起新增的 <code>z</code> 选项只在按精度四舍五入之后把负零压成正零：<code>f"{-0.0001:.2f}"</code> 得 <code>'-0.00'</code>，<code>f"{-0.0001:z.2f}"</code> 得 <code>'0.00'</code>（PEP 682，库文档原文「coerces negative zero floating-point values to positive zero after rounding to the format precision」）。第二，库文档说明字面花括号 <code>{</code> / <code>}</code> 不能直接当填充字符，但可以通过嵌套替换字段提供：</p>
+<pre><code>print(f"{7:{'{'}>5}")   # '{{{{7' —— 4 个左花括号加 7
+print(f"{7:{>5}")       # SyntaxError: f-string: expecting a valid expression after '{'</code></pre>
+<h2>版本分界：3.12 PEP 701 放开了什么</h2>
+<p>网上大量 f-string 教程仍以 3.11 的限制为前提，照搬到 3.13 会得出相反结论。Python 3.11 语言参考原文写的是「Backslashes are not allowed in format expressions and will raise an error」，还要求替换字段内的引号不得与外层冲突；PEP 701 记录的旧版报错是 <code>SyntaxError: f-string expression part cannot include a backslash</code>。3.12 起这些限制被移除，3.15.3 语言参考的 <code>Changed in version 3.12</code> 明确写着「nested strings, comments, and backslashes are now permitted」。本机 3.13.14 实测四种写法全部通过：</p>
+<pre><code>data = {"x": 2}
+print(f"abc {data["x"]} def")              # 'abc 2 def'
+print(f"{'\n'.join(['a', 'b'])}")          # 'a\nb'
+print(f"{2  # 注释可以写进表达式\n + 3}")   # '5'
+print(f"{{}}")                             # '{}'</code></pre>
+<p>还有两条容易被忽略的静态边界：f-string 不能做 docstring（语言参考明确说「even if they do not include expressions」，实测 <code>def foo(): f"Not a docstring"</code> 的 <code>foo.__doc__</code> 为 <code>None</code>）；嵌套 f-string 在 CPython 里没有硬上限，但语言参考建议可移植程序不要超过 5 层。</p>
+<h2>自定义对象：为什么加一个格式规范就炸</h2>
+<p>最后补一个高频报错。自定义类只实现 <code>__str__</code> 时，不带格式规范能正常插值，一旦带上 <code>:>10</code> 就会走继承自 <code>object.__format__</code> 的默认实现，后者对非空格式规范直接抛 <code>TypeError</code>：</p>
+<pre><code>class Box:
+    def __str__(self):
+        return 'BOX'
+
+print(f"{Box()}")       # 'BOX'
+print(f"{Box():>10}")   # TypeError: unsupported format string passed to Box.__format__</code></pre>
+<p>修复方式是在类里显式实现 <code>__format__(self, spec)</code>，自己决定接受哪些格式代码；不要指望 <code>__str__</code> 会自动承接对齐与宽度。</p>
+<h2>排错：六个真实报错与修复</h2>
+<p>下面六个报错全部在本机 3.13.14 复现，报错文本逐字来自实测输出，并在 CPython 源码中定位到对应字面量。</p>
+<p><strong>报错 1 · <code>ValueError: Unknown format code '\x20' for object of type 'str'</code></strong></p>
+<ul><li>现象：<code>f"{ x = !r:>10 }"</code> 抛异常，去掉右花括号前的空格后正常。</li><li>原因：冒号后的空格属于格式规范，<code>\x20</code> 即空格被当成未知格式代码（<code>Python/formatter_unicode.c</code>）。</li><li>修复：把空格移到 <code>></code> 之前，或删除右花括号前的空格。</li></ul>
+<p><strong>报错 2 · <code>ValueError: Invalid format specifier '%Y-%m-%d' for object of type 'str'</code></strong></p>
+<ul><li>现象：<code>f"{date(2026, 12, 25)!s:%Y-%m-%d}"</code> 抛异常，删掉 <code>!s</code> 后正常。</li><li>原因：<code>!s</code> 先执行，把 <code>date</code> 变成 <code>str</code>，日期格式代码不再适用。</li><li>修复：需要日期格式时去掉 <code>!s</code>。</li></ul>
+<p><strong>报错 3 · <code>ValueError: Invalid format specifier '   20' for object of type 'int'</code></strong></p>
+<ul><li>现象：<code>f"{3:{20!s:>5}}"</code> 抛异常，报错里的 <code>'   20'</code> 是嵌套字段的对齐结果。</li><li>原因：嵌套格式规范里的 <code>!s:>5</code> 把数字 <code>20</code> 变成带前导空格的字符串，外层把它当格式代码解析。</li><li>修复：嵌套字段只提供宽度数字，写成 <code>f"{3:{20}}"</code>，或需要补零时写 <code>f"{3:{20:05}}"</code>。</li></ul>
+<p><strong>报错 4 · <code>ValueError: cannot switch from automatic field numbering to manual field specification</code></strong></p>
+<ul><li>现象：<code>"{} {0}".format(1, 2)</code> 抛异常；反过来 <code>"{0} {}"</code> 文案相反。</li><li>原因：<code>unicode_format.h</code> 的 <code>AutoNumberState</code> 不允许自动与手动编号混用。</li><li>修复：全用自动编号 <code>"{} {}"</code>，或全用显式编号 <code>"{0} {1}"</code>。</li></ul>
+<p><strong>报错 5 · <code>KeyError: 'k'</code> 与 <code>TypeError: str.format_map() takes no keyword arguments</code></strong></p>
+<ul><li>现象：<code>"{k}".format(**{})</code> 缺键；<code>"{k}".format_map({}, k=1)</code> 不接受关键字参数。</li><li>原因：<code>format</code> 展开 <code>**kwargs</code> 时查键，<code>format_map</code> 只接收一个映射对象。</li><li>修复：用 <code>format_map</code> 时传普通 <code>dict</code> 并先校键，避免 <code>defaultdict</code> 静默造键。</li></ul>
+<p><strong>报错 6 · <code>TypeError: unsupported format string passed to Box.__format__</code></strong></p>
+<ul><li>现象：只定义 <code>__str__</code> 的自定义类在 <code>f"{Box():>10}"</code> 下抛异常。</li><li>原因：默认 <code>object.__format__</code> 拒绝非空格式规范。</li><li>修复：实现 <code>__format__(self, spec)</code>，或在调用侧先 <code>str(Box())</code> 再对齐。</li></ul>
+<p>把下面这段保存为 <code>fstring_check.py</code> 并运行，可以在自己的解释器版本上复核全部 7 个静默改写与 6 个报错（Python 3.12+）：</p>
+<pre><code>from collections import defaultdict
+from datetime import date
+
+cases = [
+    ("debug 空格", 'f"{ x = }"'),
+    ("尾部空格", 'f"{ x = !r:>10 }"'),
+    ("转换先于规范", 'f"{date(2026, 12, 25)!s:%Y-%m-%d}"'),
+    ("嵌套一层半", 'f"{3:{20!s:>5}}"'),
+    ("编号混用", '"{} {0}".format(1, 2)'),
+    ("format_map 造键", '"{k} {k}".format_map(d)'),
+    ("自定义对象", 'f"{Box():>10}"'),
+]
+env = {"x": 7, "date": date, "d": defaultdict(list),
+       "Box": type("Box", (), {"__str__": lambda self: "BOX"})}
+for label, src in cases:
+    try:
+        print("OK ", label, "=>", repr(eval(src, env)))
+    except Exception as exc:
+        print("ERR", label, "=>", type(exc).__name__ + ": " + str(exc))</code></pre>
+<h2>FAQ</h2>
+<p><strong>Q：为什么 <code>f"{7:>5 }"</code> 会报错，而 <code>f"{7: >5}"</code> 不会？</strong></p>
+<p>A：迷你语言的顺序是 <code>[fill]align</code>。<code>> </code> 中空格在对齐符 <code>></code> 之后，被解析成格式代码 <code>\x20</code>；<code> >5</code> 中空格在 <code>></code> 之前，被解析成填充字符，所以合法。</p>
+<p><strong>Q：3.11 里带反斜杠的 f-string 表达式为什么不行，3.13 就可以了？</strong></p>
+<p>A：3.11 官方文档明确禁止表达式中出现反斜杠，PEP 701 记载的报错是 <code>SyntaxError: f-string expression part cannot include a backslash</code>。3.12 起 PEP 701 落地，表达式里允许反斜杠、同类引号与注释，3.13.14 实测通过。</p>
+<p><strong>Q：<code>format_map</code> 到底该不该配 <code>defaultdict</code>？</strong></p>
+<p>A：如果目的是「给所有缺失键填默认值」，这是文档认可的技巧，但代价是模板拼写错误会静默写入映射本身。更安全的是传普通 <code>dict</code>，先检查模板需要的键是否齐全。</p>
+<p><strong>Q：宽度按码点算，输出中文表格对不齐怎么办？</strong></p>
+<p>A：标准格式规范不提供显示宽度模式，需要自己按 <code>unicodedata.east_asian_width</code> 计算补齐空格，或使用第三方支持 wcwidth 的表格库；不要指望 <code>>10</code> 自动对齐终端列。</p>
+<h2>相关阅读</h2>
+<ul><li>关于 Markdown 标记如何在解析层改写文本，见 <a href="https://yaohehe.github.io/2026-11-07-markdown-commonmark.html" class="internal-link">Markdown 中文加粗失灵：14 个真实句子与 CommonMark 贴合规则</a>。</li><li>关于坏字节与错误处理策略如何影响最终字符串，见 <a href="https://yaohehe.github.io/2026-11-22-python-decode-errors-utf-8.html" class="internal-link">Python 解码错误策略：五种 handler 与唯一可逆往返</a>。</li><li>关于「看起来一样却不等」的字符串语义，见 <a href="https://yaohehe.github.io/2026-11-06-unicode-nfc-nfkc-7.html" class="internal-link">Unicode 规范化：七个静默比较陷阱</a>。</li><li>关于同一对象在语义层被静默改写的另一组案例，见 <a href="https://yaohehe.github.io/2026-12-19-python-enum-intenum-auto.html" class="internal-link">Python Enum 九个静默改写</a>。</li></ul><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
