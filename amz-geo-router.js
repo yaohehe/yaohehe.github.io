@@ -89,6 +89,65 @@
       .finally(function () { clearTimeout(timer); });
   }
 
+
+  // ===== GA4 亚马逊推广链接点击追踪（2026-12-26，衡量 ID G-JX42K3RMSC）=====
+  // 捕获阶段监听 <a> 点击，读取最终跳转 href（若地理路由已执行则为重写后的 href）。
+  // 不拦截默认跳转；transport_type: beacon 保证页面卸载前可靠送达。
+  function hasAttrUp(el, attr, re, maxDepth) {
+    var n = el, d = 0;
+    while (n && n !== document && d < maxDepth) {
+      var v = (n.getAttribute && n.getAttribute(attr)) || '';
+      if (re.test(v)) return true;
+      n = n.parentNode; d++;
+    }
+    return false;
+  }
+  function closestTag(el, selector) {
+    if (el && el.closest) {
+      try { return el.closest(selector); } catch (e) {}
+    }
+    return null;
+  }
+  function linkLocation(a) {
+    if (hasAttrUp(a, 'style', /fff8e1|255,\s*248,\s*225/i, 10) ||
+        hasAttrUp(a, 'class', /promo|recommend/i, 6)) return 'promo_box';
+    if (closestTag(a, 'nav, header, footer')) return 'nav';
+    var path = (location && location.pathname) || '';
+    if (path === '/' || /\/index(?:-en)?\.html$/.test(path)) return 'index';
+    if (closestTag(a, 'p, li, td, blockquote')) return 'inline';
+    return 'other';
+  }
+  function onDocClick(e) {
+    try {
+      var node = e.target;
+      var a = null;
+      while (node && node !== document) {
+        if (String(node.tagName).toUpperCase() === 'A' && node.href) { a = node; break; }
+        node = node.parentNode;
+      }
+      if (!a) return;
+      var u;
+      try { u = new URL(a.href); } catch (err) { return; }
+      if (!/(^|\.)amazon\.(com|co\.jp)$/i.test(u.hostname)) return;
+      var mAsin = u.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:[/?]|$)/i);
+      var ltype = mAsin ? 'product' : ((u.pathname === '/s' || u.searchParams.get('k')) ? 'search' : 'other');
+      var htmlLang = (document.documentElement && document.documentElement.lang) || '';
+      if (typeof window.gtag === 'function') {
+        window.gtag('event', 'amazon_affiliate_click', {
+          affiliate_url: String(a.href).slice(0, 490),
+          affiliate_host: u.hostname,
+          affiliate_tag: u.searchParams.get('tag') || 'no_tag',
+          asin: mAsin ? mAsin[1].toUpperCase() : 'none',
+          link_type: ltype,
+          link_location: linkLocation(a),
+          page_lang: htmlLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en',
+          transport_type: 'beacon'
+        });
+      }
+    } catch (err) {}
+  }
+  document.addEventListener('click', onDocClick, true);
+
   function init() { getCountry().then(apply); }
 
   if (document.readyState !== 'loading') { init(); }
