@@ -9,25 +9,13 @@ tags: [single board computer, NPU, edge inference]
 has_affiliate_links: false
 ---
 
-Check which board revision actually lists an NPU
-
-Multiply transfer rate by bus width for bandwidth
-
-Divide peak ops by bandwidth for the roofline ridge
-
-Divide bandwidth by weight plus KV bytes per token
-
-Label the result arithmetic, not a hardware benchmark
-
-:::
+*Five checks from official specs to decode ceiling · diagram drawn from this article*
 
 A "3.2 TOPS NPU" line on a single-board computer spec sheet invites an immediate estimate of how fast a local model will run. I tested that assumption against three official Khadas VIM4 specification PDFs, and the first thing I hit was not a performance number at all: the documents contradict each other on whether the board has an NPU in the first place. That has to be settled before any TOPS arithmetic means anything.
 
 This article is an **official-spec reading and local arithmetic derivation**. Every hardware figure comes from a vendor file or official documentation, and the derivation script uses only the Python standard library — no model, no board attached. I tested the script locally, but **I did not run inference on a VIM4 or BeaglePlay**, so every token/s figure below is an arithmetic ceiling under a bandwidth bound, not a measured speed. This article contains no affiliate links or promoted products; all external links are official documentation or related articles on this site.
 
 *Technologies referenced · icons from Simple Icons (CC0)*
-
-*Article outline · auto-generated from section headings*
 
 ## Three official PDFs disagree: check whether the NPU exists
 
