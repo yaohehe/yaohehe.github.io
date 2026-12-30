@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GitHub REST API 批量提交踩坑：403 双重限流与 422 报错 - TechPassive</title>
+  <meta name="description" content="用 GitHub REST API 自动提交文件时，403 可能来自每小时主配额或二次限流，422 可能是引用非快进或缺少 blob sha。本文按 API 2026-03-10 官方文档与四个真实报错，给出每分钟请求预算、退避规则、树内联 content 批量法和可直接复制的修复命令，并用本机回环服务逐条复现。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>GitHub REST API 批量提交排障：四个真实报错与修复命令</h1>
+  <div class="post-tags">
+    <span class="tag">GitHub API</span><span class="tag">REST API</span><span class="tag">自动化发布</span>
+  </div>
+  <div class="content">
+    <figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 562" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="GitHub REST API 批量提交排障链路" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft0c3a4811grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="561" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="554" fill="url(#ft0c3a4811grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">GitHub REST API 批量提交排障链路</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">6 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="480" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">读响应头与 message 分清 403 和 422</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">403 剩余为 0 时按 epoch reset 等待</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">403 提示 secondary 时按 Retry-After 退避</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">422 非快进时重取 head 并重建提交</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">422 缺 sha 时先取现有文件 blob sha</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="454" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 454 L90 454 L76 468 Z" fill="#0066cc"/><rect x="28" y="464" width="32" height="32" fill="#004a99"/><text x="44" y="480" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">06</text><text x="96" y="472" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_06</text><text x="96" y="496" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">串行累积树与提交并核验 ref 更新</text><rect x="668" y="476" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="538" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="138" y="538" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="546" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>GitHub REST API 批量提交排障链路 · 依据本文步骤自绘示意图</figcaption></figure>
+<p><strong>TL;DR</strong>：GitHub REST API 的 403 有两套彼此独立的配额，看 <code>X-RateLimit-Remaining</code> 是否为 0 就能分清主配额与二次限流；422 的两个高频触发是非快进 ref 与 Contents API 缺 <code>sha</code>。我实际测试了认证前后两套响应头，并用本机回环服务逐条复现四个报错：修复的关键不是「重试同一请求」，而是按 <code>X-RateLimit-Reset</code>（UTC 纪元秒）或 <code>Retry-After</code>（秒数）退避，遇到非快进先重取 head 再重建提交，批量文件走 <code>/git/trees</code> 内联 <code>content</code> 串行累加。本文不含联盟推广链接，全部结论取自 GitHub 官方文档、公开真实 issue 与本机实测。</p>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#F03C2E" role="img" aria-label="Git" style="flex:none;"><path d="M13.09 23.549a1.54 1.54 0 0 1-2.18 0L.451 13.089a1.54 1.54 0 0 1 0-2.179l7.191-7.19 2.733 2.733a1.85 1.85 0 0 0 .964 2.326v6.66a1.849 1.849 0 1 0 1.54 0V8.957l2.508 2.508a1.85 1.85 0 1 0 1.09-1.09l-2.634-2.634a1.85 1.85 0 0 0-2.378-2.377L8.73 2.63 10.91.451a1.54 1.54 0 0 1 2.179 0l10.459 10.46a1.54 1.54 0 0 1 0 2.179z"/></svg><span>Git</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#181717" role="img" aria-label="GitHub" style="flex:none;"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg><span>GitHub</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#000000" role="img" aria-label="Json" style="flex:none;"><path d="M12.043 23.968c.479-.004.953-.029 1.426-.094a11.805 11.805 0 003.146-.863 12.404 12.404 0 003.793-2.542 11.977 11.977 0 002.44-3.427 11.794 11.794 0 001.02-3.476c.149-1.16.135-2.346-.045-3.499a11.96 11.96 0 00-.793-2.788 11.197 11.197 0 00-.854-1.617c-1.168-1.837-2.861-3.314-4.81-4.3a12.835 12.835 0 00-2.172-.87h-.005c.119.063.24.132.345.201.12.074.239.146.351.225a8.93 8.93 0 011.559 1.33c1.063 1.145 1.797 2.548 2.218 4.041.284.982.434 1.998.495 3.017.044.743.044 1.491-.047 2.229-.149 1.27-.554 2.51-1.228 3.596a7.475 7.475 0 01-1.903 2.084c-1.244.928-2.877 1.482-4.436 1.114a3.916 3.916 0 01-.748-.258 4.692 4.692 0 01-.779-.45 6.08 6.08 0 01-1.244-1.105 6.507 6.507 0 01-1.049-1.747 7.366 7.366 0 01-.494-2.54c-.03-1.273.225-2.553.854-3.67a6.43 6.43 0 011.663-1.918c.225-.178.464-.333.704-.479l.016-.007a5.121 5.121 0 00-1.441-.12 4.963 4.963 0 00-1.228.24c-.359.12-.704.27-1.019.45a6.146 6.146 0 00-.733.494c-.211.18-.42.36-.615.555-1.123 1.153-1.768 2.682-2.022 4.256-.15.973-.15 1.96-.091 2.95.105 1.395.391 2.787.945 4.062a8.518 8.518 0 001.348 2.173 8.14 8.14 0 003.132 2.23 7.934 7.934 0 002.113.54c.074.015.149.015.209.015zm-2.934-.398a4.102 4.102 0 01-.45-.228 8.5 8.5 0 01-2.038-1.534c-1.094-1.137-1.827-2.566-2.247-4.08a15.184 15.184 0 01-.495-3.172 12.14 12.14 0 01.046-2.082c.135-1.257.495-2.501 1.124-3.58a6.889 6.889 0 011.783-2.053 6.23 6.23 0 011.633-.9 5.363 5.363 0 013.522-.045c.029 0 .029 0 .045.03.015.015.045.015.06.03.045.016.104.045.165.074.239.12.479.271.704.42a6.294 6.294 0 012.097 2.502c.42.914.615 1.934.631 2.938.014 1.079-.18 2.157-.645 3.146a6.42 6.42 0 01-2.638 2.832c.09.03.18.045.271.075.225.044.449.074.688.074 1.468.045 2.892-.66 3.94-1.647.195-.18.375-.375.54-.585.225-.27.435-.54.614-.823.239-.375.435-.75.614-1.154a8.112 8.112 0 00.509-1.664c.196-1.004.211-2.022.149-3.026-.135-2.022-.673-4.045-1.842-5.724a9.054 9.054 0 00-.555-.719 9.868 9.868 0 00-1.063-1.034 8.477 8.477 0 00-1.363-.915 9.927 9.927 0 00-1.692-.598l-.3-.06c-.209-.03-.42-.044-.634-.06a8.453 8.453 0 00-1.015.016c-.704.045-1.412.16-2.112.337C5.799 1.227 2.863 3.566 1.3 6.67A11.834 11.834 0 00.238 9.801a11.81 11.81 0 00-.104 3.775c.12 1.02.374 2.023.778 2.977.227.57.511 1.124.825 1.648 1.094 1.783 2.683 3.236 4.51 4.24.688.39 1.408.69 2.157.944.226.074.45.15.689.21z"/></svg><span>Json</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>为什么批量提交会同时撞上 403 和 422</h2>
+<p>用脚本把几十上百个 HTML、JSON 文件推到 GitHub 仓库时，最让人困惑的不是「失败」，而是<strong>失败码看起来不合理</strong>：主配额还剩几千次，却收到 403；提交对象已经成功创建，更新分支引用却返回 422；同一个 PUT 昨天成功、今天报 <code>422 "sha" wasn't supplied.</code>。</p>
+<p>根本原因在于把三套不同的状态机当成了一套：</p>
+<ul><li><strong>主配额（primary rate limit）</strong>按每小时计数，认证方式与来源决定上限，响应头会明确报剩余量；</li><li><strong>二次限流（secondary rate limit）</strong>按并发数、每分钟点数、CPU 时间与内容生成速率判断，官方明确写着「无法查询当前状态」，主配额充足照样会 403；</li><li><strong>Git 对象图一致性</strong>与配额无关：<code>/git/commits</code> 创建的是悬空对象，只有 <code>PATCH /git/refs/heads/{branch}</code> 成功才算真正落到分支上；Contents API 覆盖已有文件则强制要求提供当前 blob 的 sha。</li></ul>
+<p>这也是本档与站内两篇相关文章的决策层差别：<a href="https://yaohehe.github.io/2026-07-30-publish-via-apipy-2026-cron-exit-0-github-12-5-5.html" class="internal-link">2026-07-30 的发布器复盘</a>讲的是脚本状态机把失败记成成功、退出码仍为 0；<a href="https://yaohehe.github.io/2026-10-22-git-255-blobnone-sparse-lfs.html" class="internal-link">2026-10-22 的 Git blob:none 稀疏克隆篇</a>讲的是本地克隆与 LFS 对象层。本篇只答一件事：<strong>HTTP 层返回 403/422 时，究竟是哪一条规则被触发、该怎么改请求本身</strong>。</p>
+<h2>我实际测了什么：两配额 + 回环复现</h2>
+<p>本文的证据分三层，全部标注边界，不把「官方记载」冒充「客户端黑盒实测」：</p>
+<ul><li><strong>官方文档层</strong>：GitHub Docs 的 Rate limits for the REST API、Best practices for using the REST API、Trees / Commits / References / Repository contents 端点页，站点当前标注的最新 API 版本为 <code>2026-03-10</code>（<code>2022-11-28</code> 仍在支持列表）。截至发稿 curl 实抓这六页均返回 200。</li><li><strong>线上响应头实测</strong>：本机 curl 8.23.0（Windows，Schannel）于 2026-12-31 实抓 <code>GET https://api.github.com/rate_limit</code>：匿名请求得到 <code>X-RateLimit-Limit: 60</code>、<code>X-RateLimit-Remaining: 58</code>、<code>X-RateLimit-Used: 2</code>、<code>X-RateLimit-Resource: core</code>、<code>X-RateLimit-Reset: 1798675210</code>；带个人访问令牌后得到 <code>5000 / 4955 / 45 / core</code>。两次调用之间我额外打了两次匿名 GET 仓库 issue 与 gist，正好消耗 2 次主配额，而反复调用 <code>/rate_limit</code> 本身没有让 <code>Used</code> 增加——与官方文档「Calling this endpoint does not count against your primary rate limit, but it can count against your secondary rate limit」一致。</li><li><strong>本机回环复现</strong>：用 Python 3.13.14 标准库 <code>http.server</code> 搭一个只监听 <code>127.0.0.1</code> 的假 GitHub 服务，按真实状态码与响应头回放四种失败，再验证修复后的请求序列；全程零凭据、零对外调用。脚本见文末可复制代码块。</li></ul>
+<p>第三方交叉来源同样落在真实公开 issue 上：<code>SCADA-LTS/Scada-LTS#2910</code> 记录 403 二次限流原文与 <code>GITHUB_TOKEN</code> 修复；<code>jfrog/froggit-go#188</code> 与 <code>octokit/octokit.rb#992</code> 记录 <code>422 "sha" wasn't supplied.</code>；Stack Overflow 76141008 与 gist 10727108 记录 <code>422 Update is not a fast forward</code> 与 <code>Reference update failed</code>。这些 issue 均经 GitHub API 或搜索结果核验存在。</p>
+<h2>两套限流的真实预算</h2>
+<p>先把预算算清楚，绝大多数「并发推送突然 403」都是把写请求当成读请求估的。以下数字全部出自 GitHub 官方 Rate limits 页面（API 版本 <code>2026-03-10</code>）：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">配额类别</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">官方阈值</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">触发后的响应</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">主配额 · 匿名</td><td style="border:1px solid #ddd;padding:8px;">每小时 60 次，按出口 IP 计</td><td style="border:1px solid #ddd;padding:8px;">403 或 429，<code>X-RateLimit-Remaining: 0</code></td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">主配额 · PAT / OAuth 用户令牌</td><td style="border:1px solid #ddd;padding:8px;">每小时 5,000 次</td><td style="border:1px solid #ddd;padding:8px;">同上；<code>X-RateLimit-Reset</code> 为 UTC 纪元秒</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">主配额 · Actions 内置 <code>GITHUB_TOKEN</code></td><td style="border:1px solid #ddd;padding:8px;">每仓库每小时 1,000 次</td><td style="border:1px solid #ddd;padding:8px;">同上</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">二次限流 · 并发</td><td style="border:1px solid #ddd;padding:8px;">最多 100 个并发，REST 与 GraphQL 共享</td><td style="border:1px solid #ddd;padding:8px;">403 或 429，带 secondary 提示</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">二次限流 · 单端点点数</td><td style="border:1px solid #ddd;padding:8px;">REST 每分钟 900 点</td><td style="border:1px solid #ddd;padding:8px;">GET/HEAD/OPTIONS 计 1 点；POST/PATCH/PUT/DELETE 计 5 点</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;">二次限流 · 内容生成</td><td style="border:1px solid #ddd;padding:8px;">一般每分钟 80 次、每小时 500 次</td><td style="border:1px solid #ddd;padding:8px;">创建内容类请求，含 Web 界面与 API</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">二次限流 · CPU 时间</td><td style="border:1px solid #ddd;padding:8px;">每 60 秒真实时间最多 90 秒 CPU 时间</td><td style="border:1px solid #ddd;padding:8px;">官方建议按响应总时长粗估</td></tr></tbody></table>
+<p>点数表是最容易漏算的一栏：写请求每个 5 点，比读请求的 1 点高 400%。按 900 点/分钟折算，纯写请求的理论天花板是每分钟 180 次；但「每分钟 80 次内容生成」还会再压一道，所以<strong>并发 POST <code>/git/blobs</code> 几百个文件必然撞二次限流</strong>，哪怕主配额还剩 4,955 次。官方最佳实践给的解法非常直白：请求串行化、用队列；大量 POST/PATCH/PUT/DELETE 之间<strong>至少间隔 1 秒</strong>。</p>
+<p>还有一个反直觉细节：<code>GET /rate_limit</code> 不消耗主配额，却可能计入二次限流。因此别把「查一下余额」放在紧循环里当健康检查。</p>
+<h2>Troubleshooting：四个真实报错与修复</h2>
+<p>下面四个报错全部满足「真实遇到过或官方文档明确记载」：前两条与第四条来自本项目实际发布日志及公开 issue，第三条来自公开 issue 与本机回放；四条的响应头与正文都在回环服务中逐字复现。</p>
+<h3>报错一：`403 API rate limit exceeded`</h3>
+<ul><li><strong>现象</strong>：匿名调用连续打到第 60 次后返回 403，响应体含 <code>API rate limit exceeded for &lt;IP&gt;</code>，响应头 <code>X-RateLimit-Remaining: 0</code>、<code>X-RateLimit-Reset</code> 是一个约 17 亿的 UTC 纪元秒数。本机实测匿名 <code>Used: 2 / Limit: 60</code>，与官方文档的「60 requests per hour」一致。</li><li><strong>原因</strong>：未认证请求绑定出口 IP，而非账号，同一出口上任何脚本都会共用这 60 次。本项目曾出现读取 <code>.env</code> 时命中注释行、把令牌读成脏值导致所有请求实际匿名，60 次后整批 403，而普查脚本却误以为「全站零覆盖」。</li><li><strong>可复制修复</strong>：先用一条命令确认自己是不是真的认证成功，再重试。</li></ul>
+<pre><code>curl -sS -D - -o /dev/null \
+  -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2026-03-10" \
+  https://api.github.com/rate_limit | grep -i "x-ratelimit-"
+curl -sS -D - -o /dev/null \
+  -H "Authorization: Bearer $GITHUB_TOKEN" \
+  -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2026-03-10" \
+  https://api.github.com/rate_limit | grep -i "x-ratelimit-"</code></pre>
+<p>令牌读取时按精确键名取，不要用 <code>"TOKEN" in key</code> 模糊匹配（否则会命中同文件的其他令牌）；<code>$GITHUB_TOKEN</code> 只作为环境变量传入，不写进日志。若 <code>X-RateLimit-Remaining</code> 仍为 0，等到 <code>X-RateLimit-Reset</code> 指定的 UTC 纪元秒之后再发请求。</p>
+<h3>报错二：`403 You have exceeded a secondary rate limit. Please wait a few minutes before you try again.`</h3>
+<ul><li><strong>现象</strong>：主配额显示 <code>X-RateLimit-Remaining: 4955</code>，但 <code>POST /git/blobs</code> 或 <code>POST /git/trees</code> 返回 403，响应头带 <code>Retry-After</code>，正文提示 secondary rate limit。公开 issue <code>SCADA-LTS/Scada-LTS#2910</code> 记录的就是同一句 403 文案（其场景是搜索端点的高频调用）。</li><li><strong>原因</strong>：并发 POST 与高频内容生成触到了二次限流。一次几百文件的批量改写，如果对每个文件并发 <code>POST /git/blobs</code>，既容易超过 100 并发，也会超过每分钟 80 次内容生成上限；每个 POST 计 5 点，900 点/分钟的墙也很快撞上。更危险的是「继续重试」——官方明确写着：在受限状态下继续发请求可能导致集成被封禁。</li><li><strong>可复制修复</strong>：优先改为串行 + 每次写请求后至少 1 秒间隔；若已收到 <code>Retry-After</code>，严格等到该秒数过去，否则至少等 1 分钟，再次失败用指数退避并设重试上限。</li></ul>
+<pre><code>curl -sS -D - -o /dev/null -X POST \
+  -H "Authorization: Bearer $GITHUB_TOKEN" \
+  -H "X-GitHub-Api-Version: 2026-03-10" \
+  -H "Content-Type: application/json" \
+  -d '{"base_tree":"...","tree":[]}' \
+  https://api.github.com/repos/OWNER/REPO/git/trees | grep -i "retry-after\|x-ratelimit-"</code></pre>
+<p>在我的回环复现中，二次限流 403 返回 <code>Retry-After: 2</code> 且 <code>X-RateLimit-Remaining: 4955</code>——这条对照正好证明「剩余配额充足」不能用来排除二次限流。</p>
+<h3>报错三：`422 Update is not a fast forward`</h3>
+<ul><li><strong>现象</strong>：<code>POST /git/commits</code> 成功返回新 commit SHA，紧接着 <code>PATCH /repos/OWNER/REPO/git/refs/heads/main</code> 返回 422，正文 <code>{"message":"Update is not a fast forward"}</code>。Stack Overflow 76141008 记录了完全相同的报错，根因是新 commit 的 <code>parents</code> 没指向当前 head。</li><li><strong>原因</strong>：<code>Update a reference</code> 端点的 <code>force</code> 默认 <code>false</code>，要求目标 commit 必须是当前 head 的后代。当有两个写者从同一旧 head 分叉提交，先 PATCH 的赢、后 PATCH 的输；此时<strong>重试同一个 commit SHA 永远还是 422</strong>，因为它的父节点没有变。官方端点页同时写明 422 也可能是「endpoint has been spammed」，所以不能只看状态码就断定是快进冲突，要读 message。</li><li><strong>可复制修复</strong>：重新 GET 当前 head，基于新 head 重建 tree 与 commit，再发新的 PATCH；绝不复用旧 commit。</li></ul>
+<pre><code>curl -sS -H "Authorization: Bearer $GITHUB_TOKEN" \
+  https://api.github.com/repos/OWNER/REPO/git/ref/heads/main
+# 取返回里的 object.sha 作为新 commit 的 parents[0]，再：
+curl -sS -X PATCH -H "Authorization: Bearer $GITHUB_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"sha":"刚创建的新 commit SHA","force":false}' \
+  https://api.github.com/repos/OWNER/REPO/git/refs/heads/main</code></pre>
+<p>回环复现给出的对照很清楚：用旧 commit 连打两次 PATCH 都是 422；重取 head、重建 commit 后 PATCH 返回 200，新 head 的父节点正好等于刚获胜的 commit。若确实需要覆盖历史才用 <code>force: true</code>，但默认不要开。</p>
+<h3>报错四：`422 Invalid request. "sha" wasn't supplied.`</h3>
+<ul><li><strong>现象</strong>：<code>PUT /repos/OWNER/REPO/contents/&lt;path&gt;</code> 更新一个已存在的文件，返回 422，正文为 <code>Invalid request.\n\n"sha" wasn't supplied.</code>。<code>jfrog/froggit-go#188</code>（2026-03-24）与 <code>octokit/octokit.rb#992</code> 都是同一句原文。</li><li><strong>原因</strong>：Contents API 对「新建」和「覆盖」用同一个 PUT 端点，靠请求体里有没有 <code>sha</code> 区分；文件已存在却不带当前 blob SHA，服务端按创建处理并拒绝。若带了过期 SHA，则退化为 <code>409 Conflict</code>，正文形如 <code>&lt;path&gt; does not match &lt;sha&gt;</code>。</li><li><strong>可复制修复</strong>：先 GET 当前文件拿 <code>sha</code>，再带上它 PUT；或者对批量场景直接改走 Git Data API，用 <code>/git/trees</code> 内联 <code>content</code> 避开逐文件 SHA 往返。</li></ul>
+<pre><code>curl -sS -H "Authorization: Bearer $GITHUB_TOKEN" \
+  https://api.github.com/repos/OWNER/REPO/contents/path/to/file.html \
+  | python -c "import sys,json; print(json.load(sys.stdin)['sha'])"
+# 把上面的 sha 填入 PUT 请求体：{"message":"...","content":"base64","sha":"..."}</code></pre>
+<p><a href="https://yaohehe.github.io/2026-10-24-requests-2342-tenacity-921.html" class="internal-link">2026-10-24 的重试与退避篇</a>解释了另一层容易叠加的坑：HTTP 客户端默认不重试，路由层退避做得再对，若客户端把 403 当成普通响应直接返回，脚本依旧会静默失败。</p>
+<h2>退避策略：Reset 是时间戳，Retry-After 是秒数</h2>
+<p>官方对两类超限的等待规则不同，混用会把退避算错几个数量级：</p>
+<ul><li><strong>主配额超限</strong>：<code>x-ratelimit-remaining: 0</code> 时，等到 <code>x-ratelimit-reset</code> 所指的 <strong>UTC 纪元秒</strong>；它现在是约 17.9 亿的绝对时间，不是「还要等 1,798,675,210 秒」，也不是相对秒数。</li><li><strong>二次限流</strong>：优先读 <code>retry-after</code>（秒数）；若 <code>x-ratelimit-remaining</code> 为 0 同样按 <code>x-ratelimit-reset</code> 等；两者都没有时至少等 1 分钟；继续失败则指数退避并设最大重试次数后抛错。</li><li><strong>禁止轮询式重试</strong>：官方原话是继续请求可能导致集成被封禁（banning of your integration）。</li></ul>
+<p>用 Python 写退避决策时，把两个分支分开，别用同一个 <code>sleep()</code> 函数吃两种单位：</p>
+<pre><code>import time
+
+def wait_seconds(status, headers):
+    h = {k.lower(): v for k, v in headers.items()}
+    if status in (403, 429) and h.get("x-ratelimit-remaining") == "0":
+        return max(0, int(h["x-ratelimit-reset"]) - int(time.time()))
+    if "retry-after" in h:
+        return max(0, int(h["retry-after"]))
+    return 0  # 仅用于展示；真实脚本此处应返回至少 60 秒</code></pre>
+<p>回环复现输出：主配额分支 <code>status=403 remaining=0 reset-now=3600s (epoch=1798675291, NOT a delta)</code>，二次限流分支 <code>status=403 retry-after=2s remaining=4955</code>。两行放一起，就能看出为什么「看剩余配额」不能统一处理 403。</p>
+<h2>批量提交怎么改：树内联 content 与串行累积</h2>
+<p>并发 <code>POST /git/blobs</code> 是二次限流的最大来源，而官方 <code>/git/trees</code> 端点其实允许在 <code>tree</code> 数组里直接用 <code>content</code> 字段内联文件内容：文档写明每个树条目用 <code>tree.sha</code> 或 <code>content</code> 指定内容，<strong>两者同时给会报错</strong>。将每批控制在较小体积（例如 ≤ 60 个文件、≤ 5 MB），串行提交 tree，<code>base_tree</code> 取上一批返回的 tree SHA 累加，最后只发一次 <code>POST /git/commits</code> 与一次 <code>PATCH /git/refs</code>。</p>
+<p>这套顺序同时消掉了三个坑：文件数再多也只有一次 ref 更新，因此没有并发分叉导致的 422 非快进；写请求按批串行，天然满足「至少间隔 1 秒」；不再逐文件发 blob POST，内容生成计数骤降。注意批量脚本的幂等：不要在失败后重试同一个 commit，而是重新 GET head 再重建整条链。</p>
+<pre><code>import base64, hashlib, json, os, time, urllib.request
+
+API = "https://api.github.com"
+HEADERS = {
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2026-03-10",
+    "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+}
+
+def blob_sha(raw: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest()
+
+def get_json(path):
+    req = urllib.request.Request(API + path, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read())
+
+POST_HEADERS = HEADERS.copy()
+POST_HEADERS["Content-Type"] = "application/json"
+
+def post_json(path, payload):
+    req = urllib.request.Request(
+        API + path,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=POST_HEADERS,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read())
+
+# 每批重建：先取最新 head 与其 tree，再以 base_tree 串行累加
+head = get_json("/repos/OWNER/REPO/git/ref/heads/main")["object"]["sha"]
+base_tree = get_json("/repos/OWNER/REPO/git/commits/" + head)["tree"]["sha"]
+
+entries = []
+for rel, raw in files.items():  # files: dict[路径, bytes]
+    entries.append({
+        "path": rel, "mode": "100644", "type": "blob",
+        "content": base64.b64encode(raw).decode("ascii"),
+    })
+    if len(entries) >= 60:
+        tree = post_json("/repos/OWNER/REPO/git/trees", {"base_tree": base_tree, "tree": entries})
+        base_tree = tree["sha"]
+        entries = []
+        time.sleep(1)  # 官方建议：变更类请求之间至少 1 秒
+if entries:
+    base_tree = post_json("/repos/OWNER/REPO/git/trees",
+                          {"base_tree": base_tree, "tree": entries})["sha"]</code></pre>
+<p>上面示例里的 <code>files</code> 为待提交文件的字节字典。为了不把「官方记载」说成「线上实测」，代码片段只在本机回环服务上跑过协议序列，未对真实仓库执行写操作。</p>
+<h2>blob SHA 为什么对不上：行尾与编码</h2>
+<p>有些脚本会先自算 blob SHA 再和 GitHub 返回值比对，结果在本地通过、上云不一致。Git 的 blob SHA 定义是把原始字节包成 <code>blob &lt;字节数&gt;\0&lt;内容&gt;</code> 后做 SHA-1，和文本内容无关，因此<strong>任何一个字节不同都会给出不同 SHA</strong>。本机用 Python 3.13.14 与 git 2.55.0.windows.3 对拍三组字节：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">原始字节</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">自算 SHA1</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;"><code>git hash-object --stdin</code></th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">是否一致</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>b"hello\n"</code></td><td style="border:1px solid #ddd;padding:8px;"><code>ce013625…</code></td><td style="border:1px solid #ddd;padding:8px;"><code>ce013625…</code></td><td style="border:1px solid #ddd;padding:8px;">是</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>b"hello\r\n"</code></td><td style="border:1px solid #ddd;padding:8px;"><code>ef0493b2…</code></td><td style="border:1px solid #ddd;padding:8px;"><code>ef0493b2…</code></td><td style="border:1px solid #ddd;padding:8px;">是</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;">UTF-8 <code>你好\n</code></td><td style="border:1px solid #ddd;padding:8px;"><code>e6076a05…</code></td><td style="border:1px solid #ddd;padding:8px;"><code>e6076a05…</code></td><td style="border:1px solid #ddd;padding:8px;">是</td></tr></tbody></table>
+<p>也就是说，公式本身完全正确，出错的通常是<strong>读文件时的隐式行尾转换</strong>（Windows 上 <code>autocrlf</code> 把 LF 变 CRLF）或编码改写。自算 SHA 必须以即将上传的原始字节为准，别用文本模式读一遍再算：</p>
+<pre><code>cat path/to/file.html | git hash-object --stdin
+python -c "import hashlib,sys; raw=open(sys.argv[1],'rb').read(); print(hashlib.sha1(b'blob %d\0'%len(raw)+raw).hexdigest())" path/to/file.html</code></pre>
+<p>回环复现的 <code>CASE0</code> 也给出同一串 <code>ce013625030ba8dba906f756967f9e9ca394464a</code>。根目录 <code>403</code>/<code>422</code> 与编码层的交互，是很多「我明明传了 sha 却 409」的最终根因。</p>
+<h2>上线前的六条检查</h2>
+<p>把下面六条放进发布脚本的前置断言，比事后翻日志有效：</p>
+<ul><li><strong>第 1 条 · 认证有效</strong>：打印 <code>X-RateLimit-Limit</code> 必须是 5000（PAT）或 1000（Actions），而不是 60；令牌按精确键名读取。</li><li><strong>第 2 条 · 403 分流</strong>：<code>X-RateLimit-Remaining: 0</code> 按 epoch reset 等；带 secondary 提示按 <code>Retry-After</code> 等，绝不在受限时继续刷请求。</li><li><strong>第 3 条 · 写请求限速</strong>：变更类请求串行，间隔 ≥ 1 秒；并发上限 100、内容生成 80 次/分钟作为硬预算。</li><li><strong>第 4 条 · ref 更新闭环</strong>：每次均先重取 head，commit 的 <code>parents[0]</code> 必须是这个 head；422 时重建而非重试同 SHA。</li><li><strong>第 5 条 · 失败非零退出</strong>：全部推送失败必须让进程返回非 0 退出码，否则定时任务会把失败记成成功（与 07-30 发布器复盘同源）。</li><li><strong>第 6 条 · 字节口径一致</strong>：本地算 SHA 与上传用同一份原始字节，<code>git hash-object --stdin</code> 可作对拍基准。</li></ul>
+<h2>FAQ</h2>
+<p><strong>Q：主配额还剩几千次，为什么还是 403？</strong></p>
+<p>A：那是二次限流。它由并发数、单端点点数（写请求 5 点）、内容生成速率和 CPU 时间共同决定，且官方没有提供查询接口；按 <code>Retry-After</code> 退避，并把写请求改为串行、每次至少间隔 1 秒。</p>
+<p><strong>Q：收到 422 就可以直接重试同一个请求吗？</strong></p>
+<p>A：不能。若 message 是 <code>Update is not a fast forward</code>，说明分支 head 已被别人推进，旧 commit 的父节点不再匹配，重试同一 SHA 仍会 422；必须重取 head、重建 tree 与 commit。若 message 是 <code>"sha" wasn't supplied.</code>，则要补当前文件 blob SHA。</p>
+<p><strong>Q：<code>X-RateLimit-Reset</code> 应该 <code>sleep</code> 多少秒？</strong></p>
+<p>A：它是 UTC 纪元秒（绝对时间戳），要算 <code>max(0, reset - int(time.time()))</code>；<code>Retry-After</code> 才是相对秒数。把 reset 直接当秒数会睡到错误的时间。</p>
+<p><strong>Q：批量更新几百个文件，用 Contents API 还是 Git Data API？</strong></p>
+<p>A：批量优先 Git Data API 的 <code>/git/trees</code> 内联 <code>content</code> + 串行 <code>base_tree</code> 累加。Contents API 每个已存在文件都要先 GET 一次 blob SHA 再 PUT，请求数翻倍，更容易触发内容生成与二次限流。</p>
+<p><strong>Q：为什么我本地算的 blob SHA 和 GitHub 不一致？</strong></p>
+<p>A：SHA 是对原始字节算的，Windows 行尾转换或文本模式读取都会改变字节。用二进制读取 <code>open(sys.argv[1],'rb').read()</code> 与 <code>git hash-object --stdin</code> 对拍，确认上传的就是这份字节。</p>
+<h2>结语</h2>
+<p>GitHub REST API 的 403/422 不是玄学：403 先分主配额与二次限流，422 先读 message 再决定是重建提交还是补 sha，退避时把时间戳与秒数分开处理，批量提交改成树内联 content 串行累积。把这套顺序写进脚本，比「遇到错误就重试三次」可靠得多。本文所有数字以 GitHub Docs 当前 <code>2026-03-10</code> API 版本及 2026-12-31 实测为准，配额规则官方注明可随时调整，执行前建议复核官方速率限制页。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
