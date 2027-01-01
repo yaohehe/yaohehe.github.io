@@ -14,13 +14,9 @@ from datetime import datetime
 BLOG_DIR = os.path.dirname(os.path.abspath(__file__)) or "."
 
 # 统计代码
-GOOGLE_ANALYTICS = '''<!-- Google tag (gtag.js) -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+GOOGLE_ANALYTICS = '''<!-- Google tag (gtag.js) + bot guard 2027-01-01 -->
 <script>
-window.dataLayer = window.dataLayer || [];
-function gtag(){dataLayer.push(arguments);}
-gtag('js', new Date());
-gtag('config', 'G-JX42K3RMSC');
+if(!(navigator.webdriver||/HeadlessChrome|PhantomJS/i.test(navigator.userAgent))){window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)};gtag('js',new Date());gtag('config','G-JX42K3RMSC');var g=document.createElement('script');g.async=true;g.src='https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC';document.head.appendChild(g)}
 </script>'''
 CLARITY = '''<!-- Microsoft Clarity -->
 <script type="text/javascript">
@@ -80,13 +76,10 @@ INDEX_HEADER_CN = '''<!DOCTYPE html>
     </style>
 <meta name="google-site-verification" content="aRTYFCdyaEkhMFAdwmfx53qD9csq3FcWdJvnRXx5QUQ" />
     <!-- Google tag (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
     <script>
-    window.dataLayer = window.dataLayer || [];
-    function gtag(){dataLayer.push(arguments);}
-    gtag('js', new Date());
-    gtag('config', 'G-JX42K3RMSC');
+    if(!(navigator.webdriver||/HeadlessChrome|PhantomJS/i.test(navigator.userAgent))){window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)};gtag('js',new Date());gtag('config','G-JX42K3RMSC');var g=document.createElement('script');g.async=true;g.src='https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC';document.head.appendChild(g)}
     </script>
+    
     <!-- Microsoft Clarity -->
     <script type="text/javascript">
     (function(c,l,a,r,i,t,y){
@@ -250,13 +243,10 @@ INDEX_HEADER_EN = '''<!DOCTYPE html>
         .popular-excerpt { font-size: 0.85em; color: #666; line-height: 1.5; margin-top: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     </style>
     <!-- Google tag (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
     <script>
-    window.dataLayer = window.dataLayer || [];
-    function gtag(){dataLayer.push(arguments);}
-    gtag('js', new Date());
-    gtag('config', 'G-JX42K3RMSC');
+    if(!(navigator.webdriver||/HeadlessChrome|PhantomJS/i.test(navigator.userAgent))){window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)};gtag('js',new Date());gtag('config','G-JX42K3RMSC');var g=document.createElement('script');g.async=true;g.src='https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC';document.head.appendChild(g)}
     </script>
+    
     <!-- Microsoft Clarity -->
     <script type="text/javascript">
     (function(c,l,a,r,i,t,y){
