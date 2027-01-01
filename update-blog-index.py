@@ -832,6 +832,100 @@ def merge_sitemap(existing, articles, today):
     return head + '\n'.join(out) + '\n</urlset>\n'
 
 
+# ── AI 版目录层：llms.txt + ai/catalog-zh.md / catalog-en.md / catalog.json ──
+# 事实卡来源 = 仓库 ai/*.json（构建期完整检出）。llms.txt = 入口 + 最近 14 天。
+# 🔴 glob 必须排除 catalog.json 自身：它是数组不是事实卡，首次生成后若不排除，
+#    之后每次构建都会 AttributeError（被上层 try/except 吞掉 → 目录层永远停在旧数据）。
+AI_CATALOG_SORT_KEYS = ('published', 'slug')
+
+
+def _load_ai_cards():
+    ai_dir = os.path.join(BLOG_DIR, 'ai')
+    cards = []
+    if not os.path.isdir(ai_dir):
+        print('⚠️ ai/ 目录不存在，跳过 AI 目录层生成')
+        return cards
+    for p in glob.glob(os.path.join(ai_dir, '*.json')):
+        if os.path.basename(p) in ('catalog.json', 'catalog-zh.json', 'catalog-en.json'):
+            continue
+        try:
+            with open(p, encoding='utf-8') as f:
+                card = json.load(f)
+            if isinstance(card, dict):
+                cards.append(card)
+            else:
+                print(f'⚠️ 事实卡不是对象 {os.path.basename(p)}，跳过')
+        except Exception as e:
+            print(f'⚠️ 事实卡解析失败 {os.path.basename(p)}: {e}')
+    cards.sort(key=lambda c: tuple(str(c.get(k) or '') for k in AI_CATALOG_SORT_KEYS), reverse=True)
+    return cards
+
+
+def _kind_label(card):
+    return '带货' if card.get('kind') == 'affiliate' else ('技术' if card.get('kind') == 'technical' else card.get('kind') or '')
+
+
+def _catalog_line(card):
+    kind = _kind_label(card)
+    html = card.get('html_url') or f"https://yaohehe.github.io/{card['slug']}.html"
+    md = card.get('markdown_url') or f"https://yaohehe.github.io/ai/{card['slug']}.md"
+    tags = '、'.join(card.get('tags') or [])
+    return f"- [{card['title']}]({md}) — {card['published']} — {tags} — {kind} — [HTML]({html})"
+
+
+def generate_ai_catalogs(today):
+    cards = _load_ai_cards()
+    if not cards:
+        return
+    zh = [c for c in cards if c.get('lang') == 'zh-Hans']
+    en = [c for c in cards if c.get('lang') == 'en']
+
+    ai_dir = os.path.join(BLOG_DIR, 'ai')
+    os.makedirs(ai_dir, exist_ok=True)
+
+    for path, group, header in (
+        (os.path.join(ai_dir, 'catalog-zh.md'), zh, '# TechPassive 中文全量目录（机器可读版）'),
+        (os.path.join(ai_dir, 'catalog-en.md'), en, '# TechPassive English catalog (machine-readable)'),
+    ):
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(header + '\n\n' + '\n'.join(_catalog_line(c) for c in group) + '\n')
+        print(f"✅ {os.path.basename(path)} 已生成（{len(group)} 篇）")
+
+    slim = [{k: v for k, v in c.items() if k not in ('sources', 'internal_links')} for c in cards]
+    with open(os.path.join(ai_dir, 'catalog.json'), 'w', encoding='utf-8') as f:
+        json.dump(slim, f, ensure_ascii=False, separators=(',', ':'))
+        f.write('\n')
+    print(f"✅ ai/catalog.json 已生成（{len(slim)} 篇）")
+
+    from datetime import datetime as _dt, timedelta as _td
+    cutoff = (_dt.strptime(today, '%Y-%m-%d') - _td(days=14)).strftime('%Y-%m-%d')
+    recent = [c for c in cards if (c.get('published') or '') >= cutoff]
+    lines = [
+        '# TechPassive',
+        '',
+        '> 程序员桌面装备与技术实测博客。每篇文章有中文和英文两个版本。全量目录见 ai/catalog-zh.md 与 ai/catalog-en.md；每篇文章的机器可读全文位于 ai/<slug>.md，事实卡位于 ai/<slug>.json。带货文章在事实卡 affiliate.has_affiliate_links 标注。',
+        '',
+        f'## 最近更新（14 天，{len(recent)} 篇）',
+        '',
+    ]
+    for c in recent:
+        tags = '、'.join(c.get('tags') or [])
+        md = c.get('markdown_url') or f"https://yaohehe.github.io/ai/{c['slug']}.md"
+        lines.append(f"- [{c['title']}]({md}): {c.get('summary') or ''} | {c['published']} | {tags}")
+    lines += [
+        '',
+        '## 目录',
+        '',
+        '- [中文全量目录](https://yaohehe.github.io/ai/catalog-zh.md)',
+        '- [English catalog](https://yaohehe.github.io/ai/catalog-en.md)',
+        '- [全量事实卡（JSON）](https://yaohehe.github.io/ai/catalog.json)',
+        '',
+    ]
+    with open(os.path.join(BLOG_DIR, 'llms.txt'), 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines))
+    print(f"✅ llms.txt 已生成（最近 14 天 {len(recent)} 篇，{len(''.join(lines)) // 1024} KB）")
+
+
 def main():
     today = datetime.now().strftime('%Y-%m-%d')
 
@@ -927,6 +1021,12 @@ def main():
             f.write(sitemap)
         print(f"✅ sitemap.xml 已合并刷新（{after_n} 条，首页 lastmod={today}）")
 
+
+    # 生成 AI 版目录层（llms.txt + ai/catalog-*）
+    try:
+        generate_ai_catalogs(today)
+    except Exception as e:
+        print(f'⚠️ AI 目录层生成失败: {e}')
 
     print(f"📅 更新日期：{today}")
 
