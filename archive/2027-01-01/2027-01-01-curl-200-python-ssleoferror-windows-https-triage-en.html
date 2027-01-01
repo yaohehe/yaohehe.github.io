@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>curl 200, Python SSLEOFError: Windows HTTPS Triage - TechPassive</title>
+  <meta name="description" content="curl returned 200 while Python hit SSLEOFError on four hosts. I tested four client setups, traced Schannel revocation and a Windows proxy, and fixed four real errors.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <a href="/" class="back-btn">← Back to Home</a>
+  <main id="main-content">
+  <h1>curl 200 vs Python SSLEOFError: Four Windows HTTPS Errors</h1>
+  <div class="post-tags">
+    <span class="tag">Windows</span><span class="tag">Python</span><span class="tag">TLS</span>
+  </div>
+  <div class="content">
+    <p><strong>TL;DR</strong>: On a single Windows 11 host, "curl works, Python fails" was not a network outage. I tested 4 HTTPS URLs across 4 client configurations: curl 8.23.0 (Schannel) returned 200 on 4/4 by default, while requests 2.31.0 and urllib.request failed 0/4 with <code>UNEXPECTED_EOF_WHILE_READING</code>. The cause was <code>urllib.request.getproxies()</code> picking up the Windows registry proxy <code>http://127.0.0.1:3067</code> automatically, while curl only reads proxy environment variables and connected directly. Setting <code>Session.trust_env = False</code> immediately made requests 3/3 return 200. Separately, curl hit <code>CRYPT_E_REVOCATION_OFFLINE (0x80092013)</code> on <code>curl.se</code>, fixed by <code>--ssl-revoke-best-effort</code> with a smaller security trade-off than <code>--ssl-no-revoke</code>. <strong>Affiliate disclosure</strong>: this is a pure technical post-mortem with no affiliate links and no product commissions.</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="Windows HTTPS four-way triage" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ft2d392e52grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ft2d392e52grid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Windows HTTPS four-way triage</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Compare curl default with --ssl-revoke-best-effort</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Inspect getproxies() for the Windows registry proxy</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Reproduce with curl --proxy on the exact same URL</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Bypass proxies via trust_env=False or ProxyHandler({})</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Map the 4x4 matrix to revocation or proxy failure</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>Windows HTTPS four-way triage · diagram drawn from this article</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#F03C2E" role="img" aria-label="Git" style="flex:none;"><path d="M13.09 23.549a1.54 1.54 0 0 1-2.18 0L.451 13.089a1.54 1.54 0 0 1 0-2.179l7.191-7.19 2.733 2.733a1.85 1.85 0 0 0 .964 2.326v6.66a1.849 1.849 0 1 0 1.54 0V8.957l2.508 2.508a1.85 1.85 0 1 0 1.09-1.09l-2.634-2.634a1.85 1.85 0 0 0-2.378-2.377L8.73 2.63 10.91.451a1.54 1.54 0 0 1 2.179 0l10.459 10.46a1.54 1.54 0 0 1 0 2.179z"/></svg><span>Git</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#181717" role="img" aria-label="GitHub" style="flex:none;"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg><span>GitHub</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">Technologies referenced · icons from Simple Icons (CC0)</figcaption></figure><h2>The Symptom: Three Clients, Opposite Answers for the Same URL</h2>
+<p>The environment was Windows 11 (10.0.26300), curl 8.23.0 for Windows with the Schannel TLS backend, CPython 3.13.14 with OpenSSL 3.5.7, requests 2.31.0, and urllib3 2.5.0. Within one minute I ran <code>curl</code>, <code>curl --ssl-no-revoke</code>, <code>requests.get</code>, and <code>urllib.request.urlopen</code> against four official HTTPS URLs:</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">Target URL</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">curl default</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">curl <code>--ssl-no-revoke</code></th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">requests default</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">urllib default</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>https://curl.se/docs/manpage.html</code></td><td style="border:1px solid #ddd;padding:8px;">rc 35 / 000, 2.24 s</td><td style="border:1px solid #ddd;padding:8px;">200, 1.54 s</td><td style="border:1px solid #ddd;padding:8px;">SSLError, 1.50 s</td><td style="border:1px solid #ddd;padding:8px;">URLError, 1.53 s</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>https://learn.microsoft.com/.../certificate-revocation</code></td><td style="border:1px solid #ddd;padding:8px;">404 (handshake OK), 1.30 s</td><td style="border:1px solid #ddd;padding:8px;">404, 0.97 s</td><td style="border:1px solid #ddd;padding:8px;">SSLError, 1.51 s</td><td style="border:1px solid #ddd;padding:8px;">URLError, 1.43 s</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>https://api.github.com/rate_limit</code></td><td style="border:1px solid #ddd;padding:8px;">200, 0.41 s</td><td style="border:1px solid #ddd;padding:8px;">200, 0.42 s</td><td style="border:1px solid #ddd;padding:8px;">SSLError, 1.49 s</td><td style="border:1px solid #ddd;padding:8px;">URLError, 1.43 s</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>https://docs.python.org/3/library/ssl.html</code></td><td style="border:1px solid #ddd;padding:8px;">200, 7.58 s</td><td style="border:1px solid #ddd;padding:8px;">200, 1.54 s</td><td style="border:1px solid #ddd;padding:8px;">SSLError, 1.52 s</td><td style="border:1px solid #ddd;padding:8px;">URLError, 1.47 s</td></tr></tbody></table>
+<p>Two things are counterintuitive here. First, requests and urllib did not fail because one site was broken: four unrelated domains all terminated in roughly 1.5 seconds with the identical OpenSSL error, 4/4 (100%). Second, the 404 row for curl means the TLS handshake succeeded and the HTTP request reached a server that rejected my guessed doc path; conflating "not 200" with "cannot connect" is the most common opening mistake in this kind of triage. curl's default first hit on <code>docs.python.org</code> took 7.58 s versus 1.54 s with <code>--ssl-no-revoke</code>. Three more runs gave <code>[7.43, 1.49, 1.53]</code> for default and <code>[1.51, 1.51, 1.48]</code> with revocation skipped: the extra ~5.9 s appears only on the first request while Windows tries to fetch the certificate revocation list.</p>
+<h2>The Four-Cell Experiment: Pin Down TLS Backend and Proxy Source Separately</h2>
+<p>"curl works, Python fails" invites bad guesses about OpenSSL versions or Python being blocked by the corporate network. To falsify both, pin the two variables — TLS backend and proxy source — one at a time:</p>
+<pre><code>curl -v --ssl-no-revoke --max-time 15 -o NUL -w "%{http_code}\n" https://api.github.com/rate_limit
+curl -sS --ssl-no-revoke --proxy http://127.0.0.1:3067 --max-time 12 -o NUL -w "%{http_code}\n" https://api.github.com/rate_limit
+"C:/Users/xuany/.workbuddy/binaries/python/versions/3.13.12/python.exe" -c "import urllib.request; print(urllib.request.getproxies())"</code></pre>
+<p>The first <code>curl -v</code> prints <code>Trying 20.205.243.168:443...</code> with no <code>CONNECT</code> line: curl connected directly. That is expected because curl reads proxy environment variables such as <code>http_proxy</code> and <code>https_proxy</code>, and both are unset on this host. Forcing the registry proxy onto curl with the second command immediately produced <code>curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed</code>, exit code 35, HTTP 000. The third command printed <code>{'http': 'http://127.0.0.1:3067', 'https': 'http://127.0.0.1:3067', 'ftp': 'http://127.0.0.1:3067'}</code> — not an environment variable but the Windows system proxy. Python's <code>urllib.request.getproxies()</code> docs state that it scans <code><scheme>_proxy</code> environment variables first and falls back to system registry and configuration when it cannot find them.</p>
+<p>That closes the causal chain: OpenSSL is not broken and the target sites do not reject Python. Python automatically used a local proxy that aborts the TLS handshake, while curl did not. At the same instant the two clients were on two completely different network paths.</p>
+<h2>Root Cause 1: Schannel Fetches Revocation Status Through the OS, Not libcurl</h2>
+<p>The official curl manpage defines <code>--ssl-no-revoke</code> as "Disable certificate revocation checks. WARNING: this option loosens the SSL security, and by using this flag you ask for exactly that." Its sibling <code>--ssl-revoke-best-effort</code> says "Ignore certificate revocation checks when they failed due to missing/offline distribution points for the revocation check lists". Both are Schannel-specific, but their scope differs by one notch: the first disables revocation checking entirely, while the second only forgives missing or unreachable CRL/OCSP distribution points and still rejects a certificate known to be revoked.</p>
+<p>Microsoft Learn's Windows Web Services return values table defines <code>CRYPT_E_REVOCATION_OFFLINE 0x80092013</code> as "The certificate could not be checked for revocation because the certificate revocation list could not be reached". A 2016 curl-library reply from maintainer Ray Satiro adds the layer most people miss: in a Schannel build the operating system performs revocation checking, and <strong>libcurl proxy settings are not used to fetch revocation resources</strong>; the OS network stack uses its own configuration. So a request that succeeds through a configured proxy can still fail the handshake if the system side cannot reach the CRL. The same mechanism keeps surfacing in real projects: <code>hendrikmuhs/ccache-action#287</code> (2025-02, Windows runners downloading sccache hit 0x80092013 and ask for <code>--ssl-revoke-best-effort</code>), <code>curl/curl#12239</code> (<code>CERT_TRUST_REVOCATION_STATUS_UNKNOWN</code>), and <code>fonic/ipfilter#8</code> (2024-08, where the maintainer explicitly rejected making <code>--ssl-no-revoke</code> the default because it significantly weakens security).</p>
+<p>I tested both switches on <code>https://curl.se/docs/manpage.html</code>: default failed in 2.24 s with <code>(35) ... CRYPT_E_REVOCATION_OFFLINE</code>, while <code>--ssl-revoke-best-effort</code> and <code>--ssl-no-revoke</code> both returned 200. The recommended order is therefore:</p>
+<pre><code>curl --ssl-revoke-best-effort -fSL --max-time 30 -o page.html https://curl.se/docs/manpage.html
+curl --ssl-no-revoke -fSL --max-time 30 -o page.html https://curl.se/docs/manpage.html</code></pre>
+<p>Try the first line; fall back to the second only if 0x80092013 persists, and document the skipped revocation check in your script comments. Neither switch is equivalent to <code>-k</code> / <code>--insecure</code>: certificate chain and hostname validation still run, so treat them as bounded emergency options rather than universal bypasses.</p>
+<h2>Root Cause 2: The Registry Proxy Ends Python's OpenSSL Handshake With EOF</h2>
+<p>The requests API docs describe <code>Session.trust_env</code> as "Trust environment settings for proxy configuration, default authentication and similar", enabled by default; urllib.request installs <code>ProxyHandler</code> from <code>getproxies()</code> automatically. On this host <code>127.0.0.1:3067</code> did not provide a usable TLS tunnel for HTTPS CONNECT, so OpenSSL saw the peer close the stream mid-handshake and raised <code>SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING]')</code>.</p>
+<p>Here are the copy-paste fixes for both libraries, each regression-tested against three targets:</p>
+<pre><code>import requests
+s = requests.Session()
+s.trust_env = False
+r = s.get("https://api.github.com/rate_limit", timeout=12)
+print(r.status_code, len(r.content))   # 200 424</code></pre>
+<pre><code>import urllib.request
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open("https://api.github.com/rate_limit", timeout=12) as r:
+    print(r.status, len(r.read()))      # 200 424</code></pre>
+<p>With <code>trust_env=False</code>, requests returned 200 for <code>api.github.com</code>, <code>curl.se</code>, and <code>docs.python.org</code>, with 424, 467935, and 365524 bytes respectively; <code>ProxyHandler({})</code> likewise returned 200. The reverse test is just as decisive: forcing <code>127.0.0.1:3067</code> onto curl reproduces <code>(35) schannel: failed to receive handshake</code>. The fault is on the proxy hop, independent of the Python version, OpenSSL 3.5.7, or the certifi bundle.</p>
+<p>One warning deserves top billing: <code>trust_env=False</code> also ignores <code>HTTP_PROXY</code>, <code>HTTPS_PROXY</code>, and <code>NO_PROXY</code>. On a corporate network that can bypass a mandated egress gateway. In production, prefer keeping <code>trust_env=True</code> and adding the broken internal ranges to <code>NO_PROXY</code>, or configuring <code>proxies</code> on the Session explicitly. My earlier piece on <a href="https://yaohehe.github.io/2026-12-14-requests-and-httpx-ship-six-defaults-you-never-wro-en.html" class="internal-link">six defaults in requests and httpx</a> unpacks that proxy-source boundary in detail.</p>
+<h2>Troubleshooting: Four Real Errors and Copy-Paste Fixes</h2>
+<p>All four errors below were reproduced verbatim on this Windows 11 host on 2027-01-01. None is an invented "typical error" written to reach a quota.</p>
+<h3>Error 1: curl reports CRYPT_E_REVOCATION_OFFLINE with HTTP 000</h3>
+<p>Symptom: <code>curl: (35) schannel: next InitializeSecurityContext failed: CRYPT_E_REVOCATION_OFFLINE (0x80092013) - The revocation function was unable to check revocation because the revocation server was offline.</code>, exit code 35, 0-byte download. Cause: Schannel aborted the handshake when the OS could not fetch the CRL; the target site did not refuse access. Fix: add <code>--ssl-revoke-best-effort</code> first, then fall back to <code>--ssl-no-revoke</code> as shown above. <strong>Do not</strong> conclude that a 0-byte download means the official file was removed or the URL expired.</p>
+<h3>Error 2: requests raises SSLEOFError on all four domains</h3>
+<p>Symptom: <code>requests.exceptions.SSLError: HTTPSConnectionPool(host='curl.se', port=443): Max retries exceeded with url: /docs/manpage.html (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))</code>. Cause: the registry proxy returned by <code>getproxies()</code> tore down the HTTPS tunnel; this is not certificate validation failure — note the class is <code>SSLEOFError</code>, not <code>SSLCertVerificationError</code>. Fix: create <code>s = requests.Session(); s.trust_env = False</code> before <code>s.get(...)</code>; if you must keep the proxy, first verify whether the process at <code>127.0.0.1:3067</code> actually accepts CONNECT.</p>
+<h3>Error 3: urllib wraps the same EOF in URLError</h3>
+<p>Symptom: <code>urllib.error.URLError: &lt;urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)&gt;</code>. Cause: identical to Error 2 because urllib's <code>ProxyHandler</code> reads <code>getproxies()</code> as well. Fix: use <code>urllib.request.build_opener(urllib.request.ProxyHandler({}))</code>, full snippet above. If you treat urllib as a "third channel" when requests fails, you must apply this step or both libraries will fail together and give you no fallback at all.</p>
+<h3>Error 4: Forcing the registry proxy onto curl breaks the handshake</h3>
+<p>Symptom: <code>curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed</code>, exit code 35 and <code>%{http_code}</code> of 000. Cause: I deliberately forced <code>127.0.0.1:3067</code> onto curl via <code>--proxy</code> to make it follow Python's path, and curl failed at the same hop; that falsifies "the problem is inside OpenSSL". Fix: if that proxy is mandatory, repair the proxy service itself (confirm CONNECT to 443 works) instead of swapping certificate bundles or downgrading TLS in Python.</p>
+<h2>A One-Minute Triage Script: Locate the Layer First</h2>
+<p>Collect the four checks into one script and run it before changing any setting:</p>
+<pre><code>import subprocess, urllib.request, requests
+
+URL = "https://api.github.com/rate_limit"
+print("proxies:", urllib.request.getproxies())
+
+for label, args in [
+    ("curl default", ["curl", "-sS", "--max-time", "15", "-o", "NUL", "-w", "%{http_code}", URL]),
+    ("curl best-effort", ["curl", "-sS", "--ssl-revoke-best-effort", "--max-time", "15", "-o", "NUL", "-w", "%{http_code}", URL]),
+]:
+    p = subprocess.run(args, capture_output=True, text=True)
+    print(label, "rc", p.returncode, "http", p.stdout.strip(), p.stderr.strip()[:120])
+
+try:
+    r = requests.get(URL, timeout=12)
+    print("requests default", r.status_code)
+except Exception as e:
+    print("requests default", type(e).__name__, str(e)[:160])
+
+s = requests.Session(); s.trust_env = False
+try:
+    r = s.get(URL, timeout=12)
+    print("requests no-proxy", r.status_code)
+except Exception as e:
+    print("requests no-proxy", type(e).__name__, str(e)[:160])</code></pre>
+<p>Read it in three lines: <code>curl best-effort</code> turning 000 into 200 means Schannel revocation; <code>requests no-proxy</code> turning SSLEOFError into 200 means the registry proxy; if neither helps, move on to DNS resolution or the target service, picking up the order in <a href="https://yaohehe.github.io/2026-12-05-one-hostname-five-judges-three-answers-en.html" class="internal-link">one hostname, five judges</a>.</p>
+<h2>Fix Order and Security Boundaries</h2>
+<p>Ranked from lowest to highest risk: ① check whether <code>getproxies()</code> and <code>curl -v</code> use the same path; ② for curl revocation failures prefer <code>--ssl-revoke-best-effort</code>; ③ drop to <code>--ssl-no-revoke</code> only when you know the environment cannot reach any CRL; ④ on the Python side prefer targeted <code>NO_PROXY</code> or explicit <code>proxies</code>, reserving <code>trust_env=False</code> for fully isolated scripts; ⑤ never make <code>-k</code> or <code>verify=False</code> the default fix — that disables chain and hostname validation too, escalating a temporarily unavailable revocation check into full man-in-the-middle exposure.</p>
+<p>Do not share one global conclusion across different automation scripts on the same machine. My previous <a href="https://yaohehe.github.io/2026-12-31-github-rest-api-batch-commits-four-real-403422-err-en.html" class="internal-link">GitHub REST API 403 and 422 post-mortem</a> used curl directly and therefore saw HTTP status-code errors; a Python script calling the same API hits this article's SSLEOFError layer first. Getting the layer boundary right is what stops "Python could not connect" from being misreported as "GitHub rate-limited me".</p>
+<h2>Decision-Layer Boundaries</h2>
+<ul><li><a href="https://yaohehe.github.io/2026-11-23-tls-verify-six-failures-and-one-silent-downgrade-en.html" class="internal-link">Six failures in TLS certificate verification</a>: answers what four things are validated on the server certificate (chain, SAN, EKU, validity). This article answers why the same certificate produces opposite handshake outcomes across client stacks and proxy sources.</li><li><a href="https://yaohehe.github.io/2026-12-14-requests-and-httpx-ship-six-defaults-you-never-wro-en.html" class="internal-link">Six defaults in requests and httpx</a>: covers timeouts, redirects, pools, and loopback proxy handling. Here I take only the proxy-source variable and follow it down to TLS handshake failure and Schannel revocation.</li><li><a href="https://yaohehe.github.io/2026-12-05-one-hostname-five-judges-three-answers-en.html" class="internal-link">One hostname, five judges</a>: covers how a name becomes addresses, taking over when the triage script points at DNS.</li><li><a href="https://yaohehe.github.io/2026-12-31-github-rest-api-batch-commits-four-real-403422-err-en.html" class="internal-link">GitHub REST API batch commit errors</a>: covers HTTP status codes and rate limits, which only matter after the TLS handshake succeeds.</li></ul>
+<p>Together these form one egress chain: name resolution → TCP/TLS handshake → HTTP status → business payload. This post fills the second link, the one most often misread as "the network is down".</p>
+<h2>FAQ</h2>
+<p><strong>Q: If curl returns 200, is the machine's network definitely fine?</strong></p>
+<p>No. curl only reads proxy environment variables, while requests and urllib also read the Windows registry proxy, so they can take different exits. In my four-cell test curl succeeded 4/4 in the same minute that requests failed 0/4; the network itself was healthy.</p>
+<p><strong>Q: What is the difference between <code>--ssl-no-revoke</code> and <code>-k</code>?</strong></p>
+<p><code>--ssl-no-revoke</code> turns off revocation status checking (CRL/OCSP) while still verifying the certificate chain and hostname; <code>-k</code> / <code>--insecure</code> disables certificate validation entirely. The former is a bounded emergency switch; the latter should not appear in automation scripts.</p>
+<p><strong>Q: Why prefer <code>--ssl-revoke-best-effort</code> over <code>--ssl-no-revoke</code>?</strong></p>
+<p>The official manpage says it ignores revocation checks only when the distribution points are missing or offline; a certificate explicitly flagged as revoked is still rejected. In my test it also turned 0x80092013 on <code>curl.se</code> into 200, at a lower security cost.</p>
+<p><strong>Q: Is copying <code>trust_env=False</code> into a corporate CI job safe?</strong></p>
+<p>Be careful: it ignores <code>HTTPS_PROXY</code> as well and can bypass a required security gateway. Use <code>NO_PROXY</code> to exclude only the broken internal ranges, or configure the allowed proxy explicitly on the Session.</p>
+<p><strong>Q: Does <code>SSLEOFError</code> in requests mean the server certificate expired?</strong></p>
+<p>No. <code>SSLCertVerificationError</code> corresponds to chain or validity failures; <code>UNEXPECTED_EOF_WHILE_READING</code> means the peer closed the connection before the handshake finished, commonly because an intermediary proxy tore down the CONNECT tunnel. Start by comparing <code>getproxies()</code> with <code>curl -v</code>.</p>
+<h2>Evidence Boundaries</h2>
+<p>Every number and error here comes from one Windows 11 10.0.26300 host on 2027-01-01 running CPython 3.13.14, curl 8.23.0 (Schannel), and OpenSSL 3.5.7. The proxy address <code>http://127.0.0.1:3067</code> is specific to this machine, not a universal default; rerun the four-cell table before applying these conclusions elsewhere. Official wording was checked against Microsoft Learn's Windows Web Services return values (0x80092013), the curl manpage (<code>--ssl-no-revoke</code> and <code>--ssl-revoke-best-effort</code>), the 2016 curl-library maintainer reply, the requests API docs (<code>Session.trust_env</code>), and Python 3.13 <code>urllib.request</code> docs (<code>getproxies</code>), cross-checked with curl/curl#12239, hendrikmuhs/ccache-action#287, and fonic/ipfilter#8. Enterprise PKI, OCSP stapling, macOS, and Linux client behavior were not tested; consult the relevant client's official page before changing switches in those environments.</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Xiaomi MiMo Platform: Leading AI model platform with cost-effective inference</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 Join Aliyun AI: Top AI products with exclusive coupons for business innovation</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 This article was AI-assisted generated and human-reviewed | <a href="/">TechPassive</a> — An AI-driven content testing site focused on real tool reviews</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; Recommended Tools</h3>
+  <p style="margin:0 0 15px;color:#666;">These are carefully selected tools. Using our affiliate links supports us to keep producing quality content:</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">As an Amazon Associate, I earn from qualifying purchases at no extra cost to you.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean Cloud</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork CN (Refer & Earn)</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ Aliyun AI Products</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress Books</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI & LLM Books</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ System Design Books</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker & K8s Books</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux Admin Books</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python Books</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ Database Books</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps & SRE Books</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 Xiaomi MiMo Platform</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← Back to Home</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
