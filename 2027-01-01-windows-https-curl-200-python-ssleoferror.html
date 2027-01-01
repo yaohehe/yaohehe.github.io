@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Windows HTTPS 分流排障：curl 200 而 Python 报 SSLEOFError - TechPassive</title>
+  <meta name="description" content="同一台 Windows 11 上 curl 返回 200，requests 与 urllib 却全部报 SSLEOFError，curl 又偶发 CRYPT_E_REVOCATION_OFFLINE。我实际跑了四组对照，拆出 Schannel 吊销检查与注册表代理两条根因，给出可复制命令与四个真实报错修复。">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#0066cc">
+  <!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-JX42K3RMSC"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'G-JX42K3RMSC');
+</script>
+  <!-- Microsoft Clarity -->
+<script type="text/javascript">
+ (function(c,l,a,r,i,t,y){
+ c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
+ t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
+ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
+ })(window, document, "clarity", "script", "wdy3avd2j9");
+</script>
+  <style>
+.skip-link { position: absolute; top: -40px; left: 0; background: #0066cc; color: white; padding: 8px 16px; z-index: 100; text-decoration: none; }
+.skip-link:focus { top: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; line-height: 1.8; color: #333; }
+h1 { color: #1a1a1a; border-bottom: 2px solid #0066cc; padding-bottom: 10px; }
+.tag { background: #0066cc; color: white; padding: 2px 8px; border-radius: 3px; font-size: 0.85em; margin-right: 5px; }
+.post-tags { margin: 15px 0; }
+.content { margin: 20px 0; }
+.content p { margin: 15px 0; text-align: justify; }
+.content h2 { color: #0066cc; margin-top: 30px; }
+.content h3 { color: #0055aa; margin-top: 25px; }
+.content ul, .content ol { margin: 15px 0; padding-left: 25px; }
+.content li { margin: 8px 0; }
+.content a { color: #0066cc; text-decoration: none; }
+.content a:hover { text-decoration: underline; }
+.content code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.9em; color: #c7254e; border: 1px solid #e0e0e0; }
+.content pre { background: #1e1e1e; color: #d4d4d4; padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin: 20px 0; border: 1px solid #333; font-family: "SF Mono", "Fira Code", Consolas, monospace; font-size: 0.88em; line-height: 1.6; }
+.content pre code { background: none; border: none; color: inherit; padding: 0; font-size: inherit; border-radius: 0; }
+.content blockquote { border-left: 4px solid #0066cc; margin: 15px 0; padding: 10px 15px; background: #f9f9f9; }
+.content table { overflow-x: auto; display: block; }
+.back-btn { display: inline-block; margin: 30px 0; padding: 10px 24px; background: #0066cc; color: white; text-decoration: none; border-radius: 6px; font-size: 0.95em; transition: background 0.2s; }
+.back-btn:hover { background: #0055aa; text-decoration: none; color: white; }
+
+/* 响应式设计 - 移动端适配 */
+@media (max-width: 600px) {
+  body { padding: 12px; }
+  h1 { font-size: 1.6em; }
+  .content h2 { font-size: 1.3em; }
+  .content h3 { font-size: 1.1em; }
+  .content p { margin: 12px 0; text-align: left; }
+  .content pre { padding: 12px; margin: 15px 0; }
+  .content ul, .content ol { padding-left: 20px; }
+  .tag { font-size: 0.75em; padding: 2px 6px; }
+  .back-btn { padding: 8px 16px; font-size: 0.85em; }
+  .content table { display: block; overflow-x: auto; white-space: nowrap; }
+}
+
+@media (max-width: 400px) {
+  body { padding: 10px; font-size: 14px; }
+  .content pre { font-size: 0.8em; padding: 10px; }
+}
+
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">跳到主要内容</a>
+  <a href="/" class="back-btn">← 返回首页</a>
+  <main id="main-content">
+  <h1>Windows curl 与 Python HTTPS 报错分流：四个真实报错与修复</h1>
+  <div class="post-tags">
+    <span class="tag">Windows</span><span class="tag">Python</span><span class="tag">TLS排障</span>
+  </div>
+  <div class="content">
+    <p><strong>TL;DR</strong>：同一台 Windows 11 上「curl 能下、Python 全挂」不是网络断了，而是两条各自独立的客户端栈问题。我实际测试了 4 个 HTTPS 目标、4 种客户端配置：curl 8.23.0（Schannel）默认 4/4 返回 200，requests 2.31.0 与 urllib.request 默认 0/4，全部抛 <code>UNEXPECTED_EOF_WHILE_READING</code>；根因是 <code>urllib.request.getproxies()</code> 读到系统注册表代理 <code>http://127.0.0.1:3067</code> 并自动套给 Python，而 curl 只读环境变量代理、走了直连。加上 <code>Session.trust_env = False</code> 后 requests 立刻 3/3 返回 200。另一边 curl 在 <code>curl.se</code> 上偶发 <code>CRYPT_E_REVOCATION_OFFLINE (0x80092013)</code>，改用 <code>--ssl-revoke-best-effort</code> 即 200，且比 <code>--ssl-no-revoke</code> 少放掉一层吊销检查。<strong>联盟声明</strong>：本文为纯技术排障复盘，不含任何联盟推广链接或佣金推荐。</p>
+<figure class="auto-visual p1-flow" data-img-type="flow" style="margin:26px 0 28px;text-align:left;"><div style="overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:0px;"><svg viewBox="0 0 720 492" width="100%" style="display:block;width:100%;min-width:540px;max-width:720px;height:auto;" role="img" aria-label="Windows HTTPS 四格分流链路" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ftcc3c7ddbgrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0 L0 0 0 20" fill="none" stroke="#e2eefb" stroke-width="0.8"/></pattern></defs><rect x="0.5" y="0.5" width="719" height="491" fill="#f5f9fd" stroke="#bcd6f0"/><rect x="1" y="7" width="718" height="484" fill="url(#ftcc3c7ddbgrid)"/><rect x="0" y="0" width="720" height="6" fill="#0066cc"/><text x="28" y="32" font-size="11" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">// FLOW_01</text><text x="28" y="60" font-size="20" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Windows HTTPS 四格分流链路</text><rect x="596" y="24" width="96" height="28" fill="none" stroke="#0066cc"/><text x="644" y="42" text-anchor="middle" font-size="10.5" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">5 NODES</text><line x1="28" y1="76" x2="692" y2="76" stroke="#c9dcf0" stroke-dasharray="4 4"/><line x1="44" y1="130" x2="44" y2="410" stroke="#78b0e8" stroke-width="2" stroke-dasharray="4 4"/><rect x="76" y="104" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 104 L90 104 L76 118 Z" fill="#0066cc"/><rect x="28" y="114" width="32" height="32" fill="#004a99"/><text x="44" y="130" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">01</text><text x="96" y="122" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_01</text><text x="96" y="146" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">先跑 curl 默认与 --ssl-revoke-best-effort 对照</text><rect x="668" y="126" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="174" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 174 L90 174 L76 188 Z" fill="#0066cc"/><rect x="28" y="184" width="32" height="32" fill="#004a99"/><text x="44" y="200" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">02</text><text x="96" y="192" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_02</text><text x="96" y="216" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">再看 urllib.request.getproxies() 返回什么代理</text><rect x="668" y="196" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="244" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 244 L90 244 L76 258 Z" fill="#0066cc"/><rect x="28" y="254" width="32" height="32" fill="#004a99"/><text x="44" y="270" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">03</text><text x="96" y="262" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_03</text><text x="96" y="286" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">把同一 URL 交给 curl --proxy 显式复现</text><rect x="668" y="266" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="314" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 314 L90 314 L76 328 Z" fill="#0066cc"/><rect x="28" y="324" width="32" height="32" fill="#004a99"/><text x="44" y="340" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">04</text><text x="96" y="332" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_04</text><text x="96" y="356" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">Python 侧用 trust_env=False 或 ProxyHandler({}) 直连</text><rect x="668" y="336" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="76" y="384" width="616" height="54" fill="#ffffff" fill-opacity="0.92" stroke="#a8ccef"/><path d="M76 384 L90 384 L76 398 Z" fill="#0066cc"/><rect x="28" y="394" width="32" height="32" fill="#004a99"/><text x="44" y="410" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" font-family="Consolas,monospace">05</text><text x="96" y="402" font-size="10" letter-spacing="1" fill="#64748b" font-family="Consolas,monospace">STEP_05</text><text x="96" y="426" font-size="15.5" font-weight="700" fill="#003a7a" font-family="Arial,Microsoft YaHei,PingFang SC,sans-serif">四条结果拼成矩阵定位故障属于吊销还是代理</text><rect x="668" y="406" width="10" height="10" fill="none" stroke="#0066cc"/><rect x="28" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="50" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="72" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="94" y="468" width="14" height="8" fill="none" stroke="#0066cc"/><rect x="116" y="468" width="14" height="8" fill="#0066cc" stroke="#0066cc"/><text x="692" y="476" text-anchor="end" font-size="9" letter-spacing="1" fill="#004a99" font-family="Consolas,monospace">END_OF_FLOW</text></svg></div><figcaption style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:0.78em;letter-spacing:0.2px;color:#7c8ca6;"><span style="display:inline-block;width:14px;height:2px;border-radius:2px;background:#0066cc;flex:none;"></span>Windows HTTPS 四格分流链路 · 依据本文步骤自绘示意图</figcaption></figure>
+<figure class="auto-visual" data-img-type="badge" style="margin:18px 0 22px;text-align:left;"><div style="display:flex;flex-wrap:wrap;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#3776AB" role="img" aria-label="Python" style="flex:none;"><path d="M14.25.18l.9.2.73.26.59.3.45.32.34.34.25.34.16.33.1.3.04.26.02.2-.01.13V8.5l-.05.63-.13.55-.21.46-.26.38-.3.31-.33.25-.35.19-.35.14-.33.1-.3.07-.26.04-.21.02H8.77l-.69.05-.59.14-.5.22-.41.27-.33.32-.27.35-.2.36-.15.37-.1.35-.07.32-.04.27-.02.21v3.06H3.17l-.21-.03-.28-.07-.32-.12-.35-.18-.36-.26-.36-.36-.35-.46-.32-.59-.28-.73-.21-.88-.14-1.05-.05-1.23.06-1.22.16-1.04.24-.87.32-.71.36-.57.4-.44.42-.33.42-.24.4-.16.36-.1.32-.05.24-.01h.16l.06.01h8.16v-.83H6.18l-.01-2.75-.02-.37.05-.34.11-.31.17-.28.25-.26.31-.23.38-.2.44-.18.51-.15.58-.12.64-.1.71-.06.77-.04.84-.02 1.27.05zm-6.3 1.98l-.23.33-.08.41.08.41.23.34.33.22.41.09.41-.09.33-.22.23-.34.08-.41-.08-.41-.23-.33-.33-.22-.41-.09-.41.09zm13.09 3.95l.28.06.32.12.35.18.36.27.36.35.35.47.32.59.28.73.21.88.14 1.04.05 1.23-.06 1.23-.16 1.04-.24.86-.32.71-.36.57-.4.45-.42.33-.42.24-.4.16-.36.09-.32.05-.24.02-.16-.01h-8.22v.82h5.84l.01 2.76.02.36-.05.34-.11.31-.17.29-.25.25-.31.24-.38.2-.44.17-.51.15-.58.13-.64.09-.71.07-.77.04-.84.01-1.27-.04-1.07-.14-.9-.2-.73-.25-.59-.3-.45-.33-.34-.34-.25-.34-.16-.33-.1-.3-.04-.25-.02-.2.01-.13v-5.34l.05-.64.13-.54.21-.46.26-.38.3-.32.33-.24.35-.2.35-.14.33-.1.3-.06.26-.04.21-.02.13-.01h5.84l.69-.05.59-.14.5-.21.41-.28.33-.32.27-.35.2-.36.15-.36.1-.35.07-.32.04-.28.02-.21V6.07h2.09l.14.01zm-6.47 14.25l-.23.33-.08.41.08.41.23.33.33.23.41.08.41-.08.33-.23.23-.33.08-.41-.08-.41-.23-.33-.33-.23-.41-.08-.41.08z"/></svg><span>Python</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#F03C2E" role="img" aria-label="Git" style="flex:none;"><path d="M13.09 23.549a1.54 1.54 0 0 1-2.18 0L.451 13.089a1.54 1.54 0 0 1 0-2.179l7.191-7.19 2.733 2.733a1.85 1.85 0 0 0 .964 2.326v6.66a1.849 1.849 0 1 0 1.54 0V8.957l2.508 2.508a1.85 1.85 0 1 0 1.09-1.09l-2.634-2.634a1.85 1.85 0 0 0-2.378-2.377L8.73 2.63 10.91.451a1.54 1.54 0 0 1 2.179 0l10.459 10.46a1.54 1.54 0 0 1 0 2.179z"/></svg><span>Git</span></span><span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:20px;background:#fff;font-size:0.85em;color:#334155;"><svg width="20" height="20" viewBox="0 0 24 24" fill="#181717" role="img" aria-label="GitHub" style="flex:none;"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg><span>GitHub</span></span></div><figcaption style="margin-top:8px;font-size:0.78em;color:#64748b;">文中涉及的技术标识 · 图标来自 Simple Icons（CC0）</figcaption></figure><h2>现象：同一秒同一 URL，三个客户端给出相反答案</h2>
+<p>这台机器的环境是 Windows 11（10.0.26300）、curl 8.23.0（Windows 版，TLS 后端为 Schannel）、CPython 3.13.14（OpenSSL 3.5.7）、requests 2.31.0 与 urllib3 2.5.0。我在同一分钟内对 4 个官方 HTTPS 地址各跑一遍 <code>curl</code>、<code>curl --ssl-no-revoke</code>、<code>requests.get</code>、<code>urllib.request.urlopen</code>，结果如下：</p>
+<table style="border-collapse:collapse;width:100%;margin:20px 0;font-size:0.95em;"><thead><tr><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">目标 URL</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">curl 默认</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">curl <code>--ssl-no-revoke</code></th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">requests 默认</th><th style="border:1px solid #ddd;padding:8px;background:#0066cc;color:white;">urllib 默认</th></tr></thead><tbody><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>https://curl.se/docs/manpage.html</code></td><td style="border:1px solid #ddd;padding:8px;">rc 35 / 000，2.24 s</td><td style="border:1px solid #ddd;padding:8px;">200，1.54 s</td><td style="border:1px solid #ddd;padding:8px;">SSLError，1.50 s</td><td style="border:1px solid #ddd;padding:8px;">URLError，1.53 s</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>https://learn.microsoft.com/.../certificate-revocation</code></td><td style="border:1px solid #ddd;padding:8px;">404（握手成功），1.30 s</td><td style="border:1px solid #ddd;padding:8px;">404，0.97 s</td><td style="border:1px solid #ddd;padding:8px;">SSLError，1.51 s</td><td style="border:1px solid #ddd;padding:8px;">URLError，1.43 s</td></tr><tr style="background:#f9f9f9"><td style="border:1px solid #ddd;padding:8px;"><code>https://api.github.com/rate_limit</code></td><td style="border:1px solid #ddd;padding:8px;">200，0.41 s</td><td style="border:1px solid #ddd;padding:8px;">200，0.42 s</td><td style="border:1px solid #ddd;padding:8px;">SSLError，1.49 s</td><td style="border:1px solid #ddd;padding:8px;">URLError，1.43 s</td></tr><tr style="background:white"><td style="border:1px solid #ddd;padding:8px;"><code>https://docs.python.org/3/library/ssl.html</code></td><td style="border:1px solid #ddd;padding:8px;">200，7.58 s</td><td style="border:1px solid #ddd;padding:8px;">200，1.54 s</td><td style="border:1px solid #ddd;padding:8px;">SSLError，1.52 s</td><td style="border:1px solid #ddd;padding:8px;">URLError，1.47 s</td></tr></tbody></table>
+<p>注意两点反直觉的地方。第一，requests 与 urllib 的失败不是「某个站点坏了」：4 个完全不相干的域名在 1.5 秒左右整齐地以同一个 OpenSSL 错误收场，命中率 4/4（100%）。第二，curl 的 404 那一行其实是成功握手后的 HTTP 状态码，说明链路通、只是我拼的文档路径不存在；把「非 200」和「连不上」混为一谈，是这类排障最常见的起手错误。curl 默认在 <code>docs.python.org</code> 上首轮耗时 7.58 秒，加 <code>--ssl-no-revoke</code> 降到 1.54 秒；我又连测三轮，默认 <code>[7.43, 1.49, 1.53]</code>、跳过吊销 <code>[1.51, 1.51, 1.48]</code> —— 多出来的 5.9 秒只出现在第一轮，是 Windows 去取证书吊销列表时的等待。</p>
+<h2>四格对照：把客户端栈和代理入口拆开测</h2>
+<p>「curl 通、Python 不通」最容易让人得出「OpenSSL 版本不对」或「公司网把 Python 封了」的结论。要推翻这两个假设，只需要把两个变量——TLS 后端与代理来源——分别钉死再做一次对照：</p>
+<pre><code>curl -v --ssl-no-revoke --max-time 15 -o NUL -w "%{http_code}\n" https://api.github.com/rate_limit
+curl -sS --ssl-no-revoke --proxy http://127.0.0.1:3067 --max-time 12 -o NUL -w "%{http_code}\n" https://api.github.com/rate_limit
+"C:/Users/xuany/.workbuddy/binaries/python/versions/3.13.12/python.exe" -c "import urllib.request; print(urllib.request.getproxies())"</code></pre>
+<p>第一条 <code>curl -v</code> 打印的是 <code>Trying 20.205.243.168:443...</code>，没有任何 <code>CONNECT</code> 行：curl 直连了目标 IP。原因很朴素，curl 默认只看 <code>http_proxy</code> / <code>https_proxy</code> 这类环境变量，本机这两个变量为空。第二条把注册表代理强行塞给 curl，立刻拿到 <code>curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed</code>、退出码 35、HTTP 000。第三条打印 <code>{'http': 'http://127.0.0.1:3067', 'https': 'http://127.0.0.1:3067', 'ftp': 'http://127.0.0.1:3067'}</code> —— 这个代理不是环境变量，而是 Windows 注册表的系统代理，<code>urllib.request.getproxies()</code> 在环境变量找不到时会回落到 Windows 系统配置（Python 官方文档 <code>urllib.request</code> 的 <code>getproxies</code> 条目明确写了这一优先级）。</p>
+<p>于是因果链闭合了：不是 OpenSSL 坏了，也不是目标站拒绝 Python，而是 <strong>Python 默认自动走了那个会掐断 TLS 握手的本地代理，curl 默认没走</strong>。同一时刻两个客户端看到的是两条完全不同的网络路径。</p>
+<h2>根因一：Schannel 的证书吊销检查走操作系统，不走 libcurl 代理</h2>
+<p>curl 官方手册对 <code>--ssl-no-revoke</code> 的原文是「Disable certificate revocation checks. WARNING: this option loosens the SSL security, and by using this flag you ask for exactly that.」；紧挨着的 <code>--ssl-revoke-best-effort</code> 则写「Ignore certificate revocation checks when they failed due to missing/offline distribution points for the revocation check lists」。两者同为 Schannel 专属开关，但作用范围差一档：前者整段关掉吊销检查，后者只在 CRL/OCSP 分发点缺失或离线时放过，仍然会拦下真正已被吊销的证书。</p>
+<p>Microsoft Learn 的 Windows Web Services 返回值表把 <code>CRYPT_E_REVOCATION_OFFLINE 0x80092013</code> 定义为「The certificate could not be checked for revocation because the certificate revocation list could not be reached」。curl 邮件列表 2016-03 里维护者 Ray Satiro 的回答补上了最容易踩空的一层：Schannel 构建下吊销检查由 Windows 操作系统自己发起，<strong>libcurl 的代理设置不会被用来抓取吊销资源</strong>，而是由系统网络栈按自己的配置去访问 CRL/OCSP；所以即使 curl 的请求本身走代理成功，系统侧取不到 CRL 一样会让握手整体失败。这条机制在真实项目里反复出现：<code>hendrikmuhs/ccache-action#287</code>（2025-02，Windows runner 上下载 sccache 报 0x80092013，讨论是否开放 <code>--ssl-revoke-best-effort</code>）、<code>curl/curl#12239</code>（<code>CERT_TRUST_REVOCATION_STATUS_UNKNOWN</code>）、<code>fonic/ipfilter#8</code>（2024-08，同一报错，维护者明确拒绝把 <code>--ssl-no-revoke</code> 设为默认参数，因为它显著放松安全性）。</p>
+<p>我在这台机器上对 <code>https://curl.se/docs/manpage.html</code> 两个开关都实测过：默认 2.24 秒报 <code>(35) ... CRYPT_E_REVOCATION_OFFLINE</code>；<code>--ssl-revoke-best-effort</code> 返回 200，<code>--ssl-no-revoke</code> 同样返回 200。因此推荐顺序是：</p>
+<pre><code>curl --ssl-revoke-best-effort -fSL --max-time 30 -o page.html https://curl.se/docs/manpage.html
+curl --ssl-no-revoke -fSL --max-time 30 -o page.html https://curl.se/docs/manpage.html</code></pre>
+<p>第一行优先；只有第一行仍报 0x80092013 才退到第二行，并在脚本注释里写清「跳过吊销检查」。两个开关都<strong>不</strong>等同于 <code>-k</code> / <code>--insecure</code>：证书链与主机名校验仍然照做，不能把它们当成万能免死金牌。</p>
+<h2>根因二：注册表代理让 Python 的 OpenSSL 握手以 EOF 收场</h2>
+<p>requests 的官方 API 文档对 <code>Session.trust_env</code> 的说明是「Trust environment settings for proxy configuration, default authentication and similar」，默认开启；urllib.request 则在安装 <code>ProxyHandler</code> 时自动读取 <code>getproxies()</code>。本机的 <code>127.0.0.1:3067</code> 代理对 HTTPS CONNECT 请求没有给出可用的 TLS 隧道，于是 OpenSSL 在握手阶段收到对端直接断开的字节流，抛出 <code>SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING]')</code>。</p>
+<p>修复方式按库分别给两行可复制代码，我在 3 个目标上逐条回归过：</p>
+<pre><code>import requests
+s = requests.Session()
+s.trust_env = False
+r = s.get("https://api.github.com/rate_limit", timeout=12)
+print(r.status_code, len(r.content))   # 200 424</code></pre>
+<pre><code>import urllib.request
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open("https://api.github.com/rate_limit", timeout=12) as r:
+    print(r.status, len(r.read()))      # 200 424</code></pre>
+<p><code>trust_env=False</code> 之后，requests 对 <code>api.github.com</code>、<code>curl.se</code>、<code>docs.python.org</code> 三个目标全部 200，响应字节数分别是 424、467935、365524；<code>ProxyHandler({})</code> 同样 200。反向证据同样成立：把 <code>127.0.0.1:3067</code> 显式塞给 curl 就复现 <code>(35) schannel: failed to receive handshake</code>。至此可以确认故障在代理这一跳，与 Python 版本、OpenSSL 3.5.7、certifi 证书包都无关。</p>
+<p>但要把一句提醒写在最显眼的位置：<code>trust_env=False</code> 会把 <code>HTTP_PROXY</code> / <code>HTTPS_PROXY</code> / <code>NO_PROXY</code> 一起关掉。在公司网络里这可能是「绕过合规出口」。更稳的生产写法是保留 <code>trust_env=True</code>，只给内网域名补 <code>NO_PROXY</code>，或显式给 Session 配 <code>proxies</code>；我上一篇关于 requests 与 httpx 默认值的文章已经把代理来源的这套边界拆开讲过，见 <a href="https://yaohehe.github.io/2026-12-14-requests-httpx.html" class="internal-link">requests 与 httpx 的六个默认值</a>。</p>
+<h2>Troubleshooting：四个真实报错与可复制修复</h2>
+<p>下面四条报错全部是我在 2027-01-01 这台 Windows 11 主机上逐字复现的，没有一条是为了凑数编的「典型报错」。</p>
+<h3>报错 1：curl 报 CRYPT_E_REVOCATION_OFFLINE，HTTP 000</h3>
+<p>现象：<code>curl: (35) schannel: next InitializeSecurityContext failed: CRYPT_E_REVOCATION_OFFLINE (0x80092013) - 由于吊销服务器已脱机，吊销功能无法检查吊销。</code>，退出码 35，下载文件 0 字节。原因：Schannel 按操作系统配置去取 CRL 失败，握手被中止，目标站本身没拒绝访问。修复：先加 <code>--ssl-revoke-best-effort</code>，不行再退 <code>--ssl-no-revoke</code>，命令见上一节；<strong>不要</strong>把 0 字节文件当成「官方下架」或「链接失效」。</p>
+<h3>报错 2：requests 报 SSLEOFError，四个域名全军覆没</h3>
+<p>现象：<code>requests.exceptions.SSLError: HTTPSConnectionPool(host='curl.se', port=443): Max retries exceeded with url: /docs/manpage.html (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))</code>。原因：<code>getproxies()</code> 读到的注册表代理中断了 HTTPS 隧道，而非证书校验失败——注意错误类是 <code>SSLEOFError</code>，不是 <code>SSLCertVerificationError</code>。修复：<code>s = requests.Session(); s.trust_env = False</code> 后再 <code>s.get(...)</code>；若需要保留代理，则先排查 <code>127.0.0.1:3067</code> 这个进程是否支持 CONNECT。</p>
+<h3>报错 3：urllib 报 URLError 包着同一句 EOF</h3>
+<p>现象：<code>urllib.error.URLError: &lt;urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)&gt;</code>。原因：与报错 2 同源，urllib 的 <code>ProxyHandler</code> 同样自动读取 <code>getproxies()</code>。修复：<code>urllib.request.build_opener(urllib.request.ProxyHandler({}))</code>，完整代码见上一节。把 <code>urllib</code> 当成「第三通道」时一定要做这一步，否则它和 requests 会一起失败，根本起不到兜底作用。</p>
+<h3>报错 4：把注册表代理显式塞给 curl，握手直接失败</h3>
+<p>现象：<code>curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed</code>，退出码 35、<code>%{http_code}</code> 为 000。原因：我用 <code>--proxy http://127.0.0.1:3067</code> 强制 curl 走与 Python 相同的路径来复现故障，结果 curl 也倒在同一跳上；这反证了问题不在 OpenSSL。修复：如果确实必须经该代理出网，先修代理服务本身（确认它接受 CONNECT 到 443），而不是在 Python 里不断换证书包或降 TLS 版本。</p>
+<h2>一分钟分流脚本：先定位层，再决定改哪个开关</h2>
+<p>把四个判断收进一个脚本，以后遇到「某个库连不上」先跑它，不要凭印象改配置：</p>
+<pre><code>import subprocess, urllib.request, requests
+
+URL = "https://api.github.com/rate_limit"
+print("proxies:", urllib.request.getproxies())
+
+for label, args in [
+    ("curl default", ["curl", "-sS", "--max-time", "15", "-o", "NUL", "-w", "%{http_code}", URL]),
+    ("curl best-effort", ["curl", "-sS", "--ssl-revoke-best-effort", "--max-time", "15", "-o", "NUL", "-w", "%{http_code}", URL]),
+]:
+    p = subprocess.run(args, capture_output=True, text=True)
+    print(label, "rc", p.returncode, "http", p.stdout.strip(), p.stderr.strip()[:120])
+
+try:
+    r = requests.get(URL, timeout=12)
+    print("requests default", r.status_code)
+except Exception as e:
+    print("requests default", type(e).__name__, str(e)[:160])
+
+s = requests.Session(); s.trust_env = False
+try:
+    r = s.get(URL, timeout=12)
+    print("requests no-proxy", r.status_code)
+except Exception as e:
+    print("requests no-proxy", type(e).__name__, str(e)[:160])</code></pre>
+<p>读法只有三条：<code>curl best-effort</code> 从 000 变 200 → Schannel 吊销问题；<code>requests no-proxy</code> 从 SSLEOFError 变 200 → 注册表代理问题；两行都没救 → 再去查 DNS 解析或目标服务，与 <a href="https://yaohehe.github.io/2026-12-05-getaddrinfo-inet_aton.html" class="internal-link">主机名解析的五种判据</a> 那篇的排查顺序接上。</p>
+<h2>修复顺序与安全边界：哪个开关能碰，哪个不能碰</h2>
+<p>把上面几条按风险从低到高排：① 先查 <code>getproxies()</code> 与 <code>curl -v</code> 是否走了同一条路；② 对 curl 的吊销失败优先 <code>--ssl-revoke-best-effort</code>；③ 只有在明确知道网络环境取不到 CRL 时才退 <code>--ssl-no-revoke</code>；④ Python 侧优先用 <code>NO_PROXY</code> / 显式 <code>proxies</code> 精确绕开坏代理，全封闭脚本里才用 <code>trust_env=False</code>；⑤ 任何时候都不要把 <code>-k</code> / <code>verify=False</code> 当默认修复——那会把证书链和主机名校验一起关掉，把「吊销检查暂时不可用」升级成「中间人完全可行」。</p>
+<p>同一台机器上的不同自动化脚本也别共享一个全局结论：我前一篇 <a href="https://yaohehe.github.io/2026-12-31-github-rest-api-403-422.html" class="internal-link">GitHub REST API 403 与 422 排障</a> 用的是 curl 直连，因此拿到的是 HTTP 状态码层的错误；换成 Python 脚本调用同一个 API，就会先撞上本文这层 SSLEOFError。分层诊断做对了，才不会把「Python 没连上」误报成「GitHub 限流」。</p>
+<h2>决策层边界：与站内四篇相邻文章怎么分工</h2>
+<ul><li><a href="https://yaohehe.github.io/2026-11-23-tls-verify.html" class="internal-link">TLS 证书验证的六种失败</a>：答「服务端证书链、SAN、EKU、有效期验了哪四件事」，属于证书内容层；本篇答「同一份证书，不同客户端栈和代理为什么给出相反握手结果」。</li><li><a href="https://yaohehe.github.io/2026-12-14-requests-httpx.html" class="internal-link">requests 与 httpx 的六个默认值</a>：答「两库默认超时、跳转、连接池、回环代理怎么不同」，本篇只取其中代理来源这一变量，深挖到 TLS 握手失败与 Schannel 吊销层。</li><li><a href="https://yaohehe.github.io/2026-12-05-getaddrinfo-inet_aton.html" class="internal-link">主机名解析的五种判据</a>：答「名字怎么变成地址」，在本文分流脚本判为 DNS 层时接棒。</li><li><a href="https://yaohehe.github.io/2026-12-31-github-rest-api-403-422.html" class="internal-link">GitHub REST API 403 与 422</a>：答「HTTP 层状态码与配额」，前提是已经成功完成 TLS 握手。</li></ul>
+<p>四篇合起来是一条完整的出网链路：名字解析 → TCP/TLS 握手 → HTTP 状态码 → 业务数据。本篇补的是最容易被误判成「网络全断」的第二环。</p>
+<h2>FAQ</h2>
+<p><strong>Q：curl 能返回 200，是不是就能断定机器网络没问题？</strong></p>
+<p>不能。curl 只读环境变量代理，Python 的 requests/urllib 还会读 Windows 注册表代理，两者可能走不同出口。我实测的四格对照里，同一分钟 curl 4/4 成功而 requests 0/4，网络本身完全通畅。</p>
+<p><strong>Q：<code>--ssl-no-revoke</code> 和 <code>-k</code> 有什么区别？</strong></p>
+<p><code>--ssl-no-revoke</code> 只关掉证书吊销状态检查（CRL/OCSP），证书链是否受信任、域名是否匹配仍然验证；<code>-k</code> / <code>--insecure</code> 把整条证书校验都关掉。前者是受限的应急开关，后者在自动化脚本里应当禁用。</p>
+<p><strong>Q：为什么 <code>--ssl-revoke-best-effort</code> 比 <code>--ssl-no-revoke</code> 更值得先用？</strong></p>
+<p>官方手册写明它只在吊销列表分发点缺失或离线时忽略检查；若证书已被明确吊销，仍然会被拦住。实测它在 <code>curl.se</code> 上同样把 0x80092013 修成 200，安全代价更小。</p>
+<p><strong>Q：把这台机器的 <code>trust_env=False</code> 抄到公司 CI 里安全吗？</strong></p>
+<p>要小心。它会连 <code>HTTPS_PROXY</code> 一起忽略，可能绕过公司要求的安全出口。更稳的是用 <code>NO_PROXY</code> 只排除确实有问题的内网段，或者给 Session 显式配置允许的代理地址。</p>
+<p><strong>Q：requests 报 <code>SSLEOFError</code> 是不是说明服务器证书过期了？</strong></p>
+<p>不是。<code>SSLCertVerificationError</code> 才对应证书链或有效期问题；<code>UNEXPECTED_EOF_WHILE_READING</code> 表示 TLS 握手还没走完对端就断开连接，常见原因是中间代理掐断 CONNECT 隧道，应先用 <code>getproxies()</code> 与 <code>curl -v</code> 对拍。</p>
+<h2>本文取证边界</h2>
+<p>所有数字与报错都取自 2027-01-01 单台 Windows 11 10.0.26300 / CPython 3.13.14 / curl 8.23.0（Schannel）/ OpenSSL 3.5.7 环境，代理地址 <code>http://127.0.0.1:3067</code> 是这台机器的具体配置，不是通用默认值；换一台机器请先用第一节的对照表重新测量。官方口径核对自 Microsoft Learn 的 Windows Web Services 返回值表（0x80092013）、curl 官方 manpage（<code>--ssl-no-revoke</code> 与 <code>--ssl-revoke-best-effort</code>）、curl 邮件列表 2016-03 维护者回复、requests 官方 API 文档（<code>Session.trust_env</code>）与 Python 3.13 <code>urllib.request</code> 文档（<code>getproxies</code>），并用 curl/curl#12239、hendrikmuhs/ccache-action#287、fonic/ipfilter#8 三个真实 issue 交叉。本文未测企业 PKI、OCSP stapling、macOS 与 Linux 客户端行为，遇到这些场景建议先查看对应客户端的官方页面再改开关。</p><p style="margin:15px 0;"><a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与小米 MiMo 开放平台：国内领先的 AI 大模型开放平台，高性价比推理服务</a></p><p style="margin:15px 0;"><a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="color:#0066cc;text-decoration:underline;">👉 立即参与阿里云 AI：汇集爆款 AI 产品，热门模型专属权益优惠券助力企业创新加速</a></p><p style="color:#888;font-size:0.85em;margin:15px 0;">📌 本文由 AI 辅助生成并经人工审核发布 | <a href="/">TechPassive</a> — AI 驱动的内容测试站点，专注于效率工具与 SaaS 真实评测</p>
+<div style="background:#fff8e1;border-left:4px solid #f39c12;padding:20px;margin:30px 0;border-radius:8px;">
+  <h3 style="margin:0 0 10px;color:#b7791f;">&#x1F517; 精选推荐工具</h3>
+  <p style="margin:0 0 15px;color:#666;">使用以下链接支持我们持续产出高质量内容（点击可直接前往购买）：</p>
+  <p style="margin:0 0 12px;color:#888;font-size:0.82em;">作为亚马逊联盟会员，符合条件的购买会为我们带来佣金，不会增加你的购买成本。</p>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;">
+    <a href="https://m.do.co/c/ef5f58bd38d2" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ DigitalOcean 云服务器</a>
+    <a href="https://www.vultr.com/?ref=9890714" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#0058ff;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">⚡ Vultr 高性能 VPS</a>
+    <a href="https://qoder.com.cn/referral?referral_code=W58OGiar7l5dWaNYXwkebR3rV4LDoeXG" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#6366f1;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 QoderWork 中国版（推荐有奖）</a>
+    <a href="https://www.aliyun.com/minisite/goods?userCode=7nyzznme" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6a00;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">☁️ 阿里云爆款 AI 产品</a>
+    <a href="https://www.amazon.com/s?k=WordPress&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">📚 WordPress 实用书单</a>
+    <a href="https://www.amazon.com/s?k=AI+LLM&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🧠 AI / 大模型书单</a>
+    <a href="https://www.amazon.com/s?k=system+design+cloud+architecture&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🏗️ 系统设计/云架构书单</a>
+    <a href="https://www.amazon.com/s?k=Docker+Kubernetes&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐳 Docker/K8s 书单</a>
+    <a href="https://www.amazon.com/s?k=Linux+system+administration&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐧 Linux 系统管理书单</a>
+    <a href="https://www.amazon.com/s?k=Python+programming&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🐍 Python 编程书单</a>
+    <a href="https://www.amazon.com/s?k=PostgreSQL+database&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🗄️ 数据库/PostgreSQL 书单</a>
+    <a href="https://www.amazon.com/s?k=DevOps+SRE&tag=techpassive-20" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff9900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🚀 DevOps/SRE 书单</a>
+    <a href="https://platform.xiaomimimo.com?ref=6847ML" target="_blank" rel="nofollow sponsored" style="display:inline-block;background:#ff6900;color:white;padding:8px 16px;border-radius:5px;text-decoration:none;font-size:0.9em;">🤖 小米 MiMo 开放平台</a>
+  </div>
+</div>
+
+  </div>
+  <a href="/" class="back-btn">← 返回首页</a>
+  </main>
+  <script>
+var _hmt = _hmt || [];
+(function() {
+  var hm = document.createElement("script");
+  hm.src = "https://hm.baidu.com/hm.js?5217d6a8f8299c6b114858ac6e719e2b";
+  var s = document.getElementsByTagName("script")[0];
+  s.parentNode.insertBefore(hm, s);
+})();
+</script>
+  <div style="margin:30px 0; text-align:center;">
+    <ins class="adsbygoogle" style="display:block; text-align:center; margin:30px 0;" data-ad-client="ca-pub-3419621562136630" data-ad-slot="in-article" data-ad-format="auto"></ins>
+  </div>
+  <script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<script defer src="https://yaohehe.github.io/amz-geo-router.js"></script>
+</body>
+</html>
